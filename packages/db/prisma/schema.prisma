@@ -1,0 +1,875 @@
+// =============================================================
+// Construction ERP — Prisma schema (Phase 1, v1.0)
+// Postgres + Row-Level Security. Convention:
+//   * Every tenant-scoped table carries orgId (RLS predicate:
+//     orgId = current_setting('app.tenant_id')).
+//   * Aggregate roots hold a real FK relation to Organization;
+//     child rows carry orgId as an indexed scalar only, to keep
+//     the schema readable. RLS covers both equally.
+//   * Money = Decimal(14,2), quantities = Decimal(12,3).
+//   * clientRef = client-generated UUID for offline idempotency.
+// =============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Prisma 7: connection URL is configured in prisma.config.ts,
+  // not here. See ADR-003 / README.
+}
+
+// ----------------------------- enums -------------------------
+
+enum RoleType {
+  OWNER_ADMIN
+  PROJECT_MANAGER
+  ESTIMATOR
+  SITE_SUPERVISOR
+  ACCOUNTANT
+  SUBCONTRACTOR
+  CLIENT
+}
+
+enum TaxRegime {
+  GST_IN
+  SALES_TAX_US
+}
+
+enum ProjectStatus {
+  PLANNED
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum LeadStatus {
+  NEW
+  SITE_VISIT
+  QUOTED
+  WON
+  LOST
+}
+
+enum InspectionResult {
+  PENDING
+  PASS
+  FAIL
+}
+
+enum PoStatus {
+  DRAFT
+  APPROVED
+  IN_TRANSIT
+  RECEIVED
+  CLOSED
+  CANCELLED
+}
+
+enum StockMoveType {
+  MRN
+  ISSUE
+  ADJUSTMENT
+  TRANSFER
+}
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+enum InvoiceType {
+  TAX_INVOICE
+  RA_BILL
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SUBMITTED
+  CERTIFIED
+  PAID
+  CANCELLED
+}
+
+enum PayDirection {
+  RECEIPT
+  DISBURSEMENT
+}
+
+enum ExpenseStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REVERSED
+}
+
+enum ApprovalEntity {
+  EXPENSE
+  PURCHASE_ORDER
+  INVOICE
+  RA_BILL
+  PAYMENT
+}
+
+enum ApprovalVerb {
+  APPROVED
+  REJECTED
+  REVERSED
+}
+
+// ----------------------- identity & access -------------------
+
+model Organization {
+  id          String     @id @default(cuid())
+  name        String
+  gstin       String?
+  pan         String?
+  taxRegime   TaxRegime  @default(GST_IN)
+  currency    String     @default("INR")
+  createdAt   DateTime   @default(now())
+
+  memberships      Membership[]
+  projects         Project[]
+  leads            Lead[]
+  vendors          Vendor[]
+  subcontractors   Subcontractor[]
+  boqItems         BoqItem[]
+  purchaseOrders   PurchaseOrder[]
+  sites            Site[]
+  stockItems       StockItem[]
+  stockMovements   StockMovement[]
+  accounts         ChartOfAccount[]
+  journalEntries   JournalEntry[]
+  invoices         Invoice[]
+  payments         Payment[]
+  expenseCategories ExpenseCategory[]
+  costCodes        CostCode[]
+  expenses         Expense[]
+  equipment        Equipment[]
+  documents        Document[]
+  notifications    Notification[]
+  approvalActions  ApprovalAction[]
+  auditLogs        AuditLog[]
+  refSequences     RefSequence[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  phone        String?
+  passwordHash String?
+  mfaSecret    String?
+  createdAt    DateTime @default(now())
+
+  memberships     Membership[]
+  refreshTokens   RefreshToken[]
+  tasksAssigned   Task[]               @relation("TaskAssignee")
+  dailyLogs       DailyLog[]
+  timeEntries     TimeEntry[]
+  inspections     InspectionChecklist[] @relation("Inspector")
+  expenses        Expense[]
+  documents       Document[]
+  notifications   Notification[]
+  approvalActions ApprovalAction[]
+  auditLogs       AuditLog[]
+}
+
+model Membership {
+  id       String   @id @default(cuid())
+  orgId    String
+  org      Organization @relation(fields: [orgId], references: [id])
+  userId   String
+  user     User     @relation(fields: [userId], references: [id])
+  role     RoleType
+  active   Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  projectAccess ProjectAccess[]
+
+  @@unique([orgId, userId])
+  @@index([orgId])
+}
+
+// Rotating refresh tokens (ADR-001). Stores only a SHA-256 hash.
+// Reuse of a revoked token revokes the whole family (theft signal).
+model RefreshToken {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id])
+  tokenHash    String    @unique
+  orgId        String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  replacedById String?
+  createdAt    DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// Resource-scoped access: external roles (SUBCONTRACTOR, CLIENT)
+// see only projects they are explicitly granted here.
+model ProjectAccess {
+  id           String     @id @default(cuid())
+  orgId        String
+  membershipId String
+  membership   Membership @relation(fields: [membershipId], references: [id])
+  projectId    String
+  project      Project    @relation(fields: [projectId], references: [id])
+
+  @@unique([membershipId, projectId])
+  @@index([orgId])
+}
+
+// -------------------------- projects -------------------------
+
+model Project {
+  id             String        @id @default(cuid())
+  orgId          String
+  org            Organization  @relation(fields: [orgId], references: [id])
+  code           String
+  name           String
+  clientName     String?
+  city           String?
+  builtAreaSqFt  Decimal       @db.Decimal(12, 2)
+  contractValue  Decimal?      @db.Decimal(14, 2)
+  status         ProjectStatus @default(ACTIVE)
+  baselineSetAt  DateTime?
+  startDate      DateTime?
+  endDate        DateTime?
+  createdAt      DateTime      @default(now())
+
+  phases         ProjectPhase[]
+  tasks          Task[]
+  milestones     Milestone[]
+  dailyLogs      DailyLog[]
+  timeEntries    TimeEntry[]
+  inspections    InspectionChecklist[]
+  boqItems       BoqItem[]
+  purchaseOrders PurchaseOrder[]
+  sites          Site[]
+  stockMovements StockMovement[]
+  invoices       Invoice[]
+  expenses       Expense[]
+  equipmentLogs  EquipmentLog[]
+  leads          Lead[]
+  access         ProjectAccess[]
+
+  @@unique([orgId, code])
+  @@index([orgId, status])
+}
+
+model ProjectPhase {
+  id        String   @id @default(cuid())
+  orgId     String
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id])
+  name      String
+  sortOrder Int      @default(0)
+  startDate DateTime?
+  endDate   DateTime?
+
+  tasks Task[]
+
+  @@index([orgId, projectId])
+}
+
+model Task {
+  id         String     @id @default(cuid())
+  orgId      String
+  projectId  String
+  project    Project    @relation(fields: [projectId], references: [id])
+  phaseId    String?
+  phase      ProjectPhase? @relation(fields: [phaseId], references: [id])
+  title      String
+  status     TaskStatus @default(TODO)
+  dueDate    DateTime?
+  assigneeId String?
+  assignee   User?      @relation("TaskAssignee", fields: [assigneeId], references: [id])
+
+  // --- planning (migration 0005) ---
+  durationDays  Int      @default(1)
+  plannedStart  DateTime? @db.Date
+  plannedEnd    DateTime? @db.Date
+  baselineStart DateTime? @db.Date   // frozen when the plan is approved
+  baselineEnd   DateTime? @db.Date
+  actualStart   DateTime? @db.Date
+  actualEnd     DateTime? @db.Date
+  progressPct   Decimal  @default(0) @db.Decimal(5, 2)
+  boqItemId     String?                 // work item ties to the BOQ line it consumes
+  boqItem       BoqItem? @relation(fields: [boqItemId], references: [id])
+  qtyPlanned    Decimal? @db.Decimal(12, 3)
+
+  predecessors TaskDependency[] @relation("Successor")
+  successors   TaskDependency[] @relation("Predecessor")
+
+  @@index([orgId, projectId, status])
+  @@index([orgId, projectId, plannedStart])
+}
+
+// Finish-to-start links between tasks. The scheduler derives dates,
+// float and the critical path from these; cycles are rejected.
+model TaskDependency {
+  id            String @id @default(cuid())
+  orgId         String
+  predecessorId String
+  predecessor   Task   @relation("Predecessor", fields: [predecessorId], references: [id], onDelete: Cascade)
+  successorId   String
+  successor     Task   @relation("Successor", fields: [successorId], references: [id], onDelete: Cascade)
+  type          String @default("FS")
+  lagDays       Int    @default(0)
+
+  @@unique([predecessorId, successorId])
+  @@index([orgId, successorId])
+}
+
+model Milestone {
+  id         String    @id @default(cuid())
+  orgId      String
+  projectId  String
+  project    Project   @relation(fields: [projectId], references: [id])
+  name       String
+  targetDate DateTime?
+  achievedAt DateTime?
+
+  inspections InspectionChecklist[]
+
+  @@index([orgId, projectId])
+}
+
+model DailyLog {
+  id            String   @id @default(cuid())
+  orgId         String
+  projectId     String
+  project       Project  @relation(fields: [projectId], references: [id])
+  authorId      String
+  author        User     @relation(fields: [authorId], references: [id])
+  logDate       DateTime @db.Date
+  notes         String
+  manpowerCount Int?
+  weather       String?
+  offlineSynced Boolean  @default(false)
+  clientRef     String?  @unique
+  createdAt     DateTime @default(now())
+
+  @@index([orgId, projectId, logDate])
+}
+
+// Clock-in/out. Selfie photos stored as Document rows
+// (entityType = "TIME_ENTRY"); geofenceOk is advisory, reviewed
+// by a supervisor — never auto-rejects (PRD risk note).
+model TimeEntry {
+  id          String    @id @default(cuid())
+  orgId       String
+  projectId   String
+  project     Project   @relation(fields: [projectId], references: [id])
+  userId      String
+  user        User      @relation(fields: [userId], references: [id])
+  clockInAt   DateTime
+  clockOutAt  DateTime?
+  inLat       Decimal?  @db.Decimal(9, 6)
+  inLng       Decimal?  @db.Decimal(9, 6)
+  outLat      Decimal?  @db.Decimal(9, 6)
+  outLng      Decimal?  @db.Decimal(9, 6)
+  geofenceOk  Boolean?
+  reviewed    Boolean   @default(false)
+  offlineSynced Boolean @default(false)
+  clientRef   String?   @unique
+
+  @@index([orgId, projectId, clockInAt])
+  @@index([orgId, userId])
+}
+
+model InspectionChecklist {
+  id            String           @id @default(cuid())
+  orgId         String
+  projectId     String
+  project       Project          @relation(fields: [projectId], references: [id])
+  milestoneId   String?
+  milestone     Milestone?       @relation(fields: [milestoneId], references: [id])
+  title         String
+  status        InspectionResult @default(PENDING)
+  inspectedById String?
+  inspectedBy   User?            @relation("Inspector", fields: [inspectedById], references: [id])
+  inspectedAt   DateTime?
+  clientRef     String?          @unique
+
+  items InspectionItem[]
+
+  @@index([orgId, projectId])
+}
+
+// photoDocId references Document.id; a FAIL or PASS result
+// without a photo is rejected at the service layer.
+model InspectionItem {
+  id          String           @id @default(cuid())
+  orgId       String
+  checklistId String
+  checklist   InspectionChecklist @relation(fields: [checklistId], references: [id])
+  description String
+  result      InspectionResult @default(PENDING)
+  photoDocId  String?
+  remark      String?
+
+  @@index([orgId, checklistId])
+}
+
+model Lead {
+  id          String     @id @default(cuid())
+  orgId       String
+  org         Organization @relation(fields: [orgId], references: [id])
+  name        String
+  phone       String?
+  source      String?
+  status      LeadStatus @default(NEW)
+  siteVisitAt DateTime?
+  notes       String?
+  projectId   String?
+  project     Project?   @relation(fields: [projectId], references: [id])
+  createdAt   DateTime   @default(now())
+
+  @@index([orgId, status])
+}
+
+// ---------------------- order / purchase ---------------------
+
+model Vendor {
+  id     String  @id @default(cuid())
+  orgId  String
+  org    Organization @relation(fields: [orgId], references: [id])
+  name   String
+  gstin  String?
+  pan    String?
+  phone  String?
+  email  String?
+
+  purchaseOrders PurchaseOrder[]
+  payments       Payment[]
+
+  @@index([orgId])
+}
+
+model Subcontractor {
+  id    String  @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id])
+  name  String
+  trade String?
+  gstin String?
+  pan   String?
+  phone String?
+
+  @@index([orgId])
+}
+
+model BoqItem {
+  id          String  @id @default(cuid())
+  orgId       String
+  org         Organization @relation(fields: [orgId], references: [id])
+  projectId   String
+  project     Project @relation(fields: [projectId], references: [id])
+  code        String
+  description String
+  unit        String
+  estQty      Decimal @db.Decimal(12, 3)
+  estRate     Decimal @db.Decimal(14, 2)
+  stockItemId String?               // which material this line draws down
+  stockItem   StockItem? @relation(fields: [stockItemId], references: [id])
+
+  poLines PurchaseOrderLine[]
+  tasks   Task[]
+
+  @@unique([orgId, projectId, code])
+}
+
+model PurchaseOrder {
+  id             String   @id @default(cuid())
+  orgId          String
+  org            Organization @relation(fields: [orgId], references: [id])
+  refNo          String
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id])
+  vendorId       String
+  vendor         Vendor   @relation(fields: [vendorId], references: [id])
+  status         PoStatus @default(DRAFT)
+  orderDate      DateTime
+  notes          String?
+  idempotencyKey String?  @unique
+  createdAt      DateTime @default(now())
+
+  lines     PurchaseOrderLine[]
+  movements StockMovement[]
+
+  @@unique([orgId, refNo])
+  @@index([orgId, projectId])
+}
+
+model PurchaseOrderLine {
+  id          String     @id @default(cuid())
+  orgId       String
+  poId        String
+  po          PurchaseOrder @relation(fields: [poId], references: [id])
+  stockItemId String?
+  stockItem   StockItem? @relation(fields: [stockItemId], references: [id])
+  boqItemId   String?
+  boqItem     BoqItem?   @relation(fields: [boqItemId], references: [id])
+  description String
+  hsn         String?
+  qty         Decimal    @db.Decimal(12, 3)
+  unit        String
+  rate        Decimal    @db.Decimal(14, 2)
+  gstPct      Decimal    @default(0) @db.Decimal(5, 2)
+
+  @@index([orgId, poId])
+}
+
+// ----------------------- inventory / stock -------------------
+
+// A Site is a physical store/yard; geofence fields also drive
+// the clock-in geofence check for that site's project.
+model Site {
+  id              String   @id @default(cuid())
+  orgId           String
+  org             Organization @relation(fields: [orgId], references: [id])
+  name            String
+  projectId       String?
+  project         Project? @relation(fields: [projectId], references: [id])
+  geofenceLat     Decimal? @db.Decimal(9, 6)
+  geofenceLng     Decimal? @db.Decimal(9, 6)
+  geofenceRadiusM Int?
+
+  movements StockMovement[]
+
+  @@index([orgId])
+}
+
+model StockItem {
+  id       String   @id @default(cuid())
+  orgId    String
+  org      Organization @relation(fields: [orgId], references: [id])
+  name     String
+  hsn      String?
+  unit     String
+  minLevel Decimal? @db.Decimal(12, 3)
+  avgRate  Decimal? @db.Decimal(14, 2)
+  leadTimeDays Int  @default(7)     // days needed between ordering and delivery
+
+  poLines   PurchaseOrderLine[]
+  movements StockMovement[]
+  boqItems  BoqItem[]
+
+  @@index([orgId])
+}
+
+// Stock-in = MRN (against a PO), stock-out = ISSUE to a project.
+// Quantities are stored positive; type determines direction.
+model StockMovement {
+  id          String        @id @default(cuid())
+  orgId       String
+  org         Organization  @relation(fields: [orgId], references: [id])
+  refNo       String
+  type        StockMoveType
+  stockItemId String
+  stockItem   StockItem     @relation(fields: [stockItemId], references: [id])
+  siteId      String
+  site        Site          @relation(fields: [siteId], references: [id])
+  projectId   String?
+  project     Project?      @relation(fields: [projectId], references: [id])
+  poId        String?
+  po          PurchaseOrder? @relation(fields: [poId], references: [id])
+  qty         Decimal       @db.Decimal(12, 3)
+  rate        Decimal?      @db.Decimal(14, 2)
+  movedAt     DateTime      @default(now())
+
+  @@unique([orgId, refNo])
+  @@index([orgId, stockItemId, siteId])
+}
+
+// --------------------------- accounts ------------------------
+
+model ChartOfAccount {
+  id       String      @id @default(cuid())
+  orgId    String
+  org      Organization @relation(fields: [orgId], references: [id])
+  code     String
+  name     String
+  type     AccountType
+  parentId String?
+  parent   ChartOfAccount?  @relation("AccountTree", fields: [parentId], references: [id])
+  children ChartOfAccount[] @relation("AccountTree")
+
+  ledgerEntries LedgerEntry[]
+
+  @@unique([orgId, code])
+}
+
+// Double-entry invariant: sum(debit) == sum(credit) per journal,
+// enforced in the ledger service inside one transaction.
+model JournalEntry {
+  id         String   @id @default(cuid())
+  orgId      String
+  org        Organization @relation(fields: [orgId], references: [id])
+  entryDate  DateTime
+  memo       String?
+  sourceType String?
+  sourceId   String?
+  createdAt  DateTime @default(now())
+
+  lines LedgerEntry[]
+
+  @@index([orgId, entryDate])
+}
+
+model LedgerEntry {
+  id        String  @id @default(cuid())
+  orgId     String
+  journalId String
+  journal   JournalEntry   @relation(fields: [journalId], references: [id])
+  accountId String
+  account   ChartOfAccount @relation(fields: [accountId], references: [id])
+  debit     Decimal @default(0) @db.Decimal(14, 2)
+  credit    Decimal @default(0) @db.Decimal(14, 2)
+
+  @@index([orgId, accountId])
+}
+
+// TAX_INVOICE = regular GST invoice; RA_BILL = running-account
+// progress bill with retention. CGST/SGST vs IGST split is
+// computed by the tax-regime service from placeOfSupply.
+model Invoice {
+  id             String        @id @default(cuid())
+  orgId          String
+  org            Organization  @relation(fields: [orgId], references: [id])
+  refNo          String
+  type           InvoiceType
+  projectId      String
+  project        Project       @relation(fields: [projectId], references: [id])
+  status         InvoiceStatus @default(DRAFT)
+  invoiceDate    DateTime
+  placeOfSupply  String?
+  workValue      Decimal?      @db.Decimal(14, 2)
+  retentionPct   Decimal?      @db.Decimal(5, 2)
+  retentionAmt   Decimal?      @db.Decimal(14, 2)
+  taxableValue   Decimal       @db.Decimal(14, 2)
+  cgst           Decimal       @default(0) @db.Decimal(14, 2)
+  sgst           Decimal       @default(0) @db.Decimal(14, 2)
+  igst           Decimal       @default(0) @db.Decimal(14, 2)
+  total          Decimal       @db.Decimal(14, 2)
+  idempotencyKey String?       @unique
+  createdAt      DateTime      @default(now())
+
+  lines    InvoiceLine[]
+  payments Payment[]
+
+  @@unique([orgId, refNo])
+  @@index([orgId, projectId, status])
+}
+
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  orgId       String
+  invoiceId   String
+  invoice     Invoice @relation(fields: [invoiceId], references: [id])
+  description String
+  sacOrHsn    String?
+  qty         Decimal? @db.Decimal(12, 3)
+  rate        Decimal? @db.Decimal(14, 2)
+  amount      Decimal  @db.Decimal(14, 2)
+
+  @@index([orgId, invoiceId])
+}
+
+// RECEIPT = money in against an Invoice; DISBURSEMENT = vendor
+// payment with TDS withheld (tdsSection e.g. "194C").
+model Payment {
+  id             String       @id @default(cuid())
+  orgId          String
+  org            Organization @relation(fields: [orgId], references: [id])
+  refNo          String
+  direction      PayDirection
+  invoiceId      String?
+  invoice        Invoice?     @relation(fields: [invoiceId], references: [id])
+  vendorId       String?
+  vendor         Vendor?      @relation(fields: [vendorId], references: [id])
+  amount         Decimal      @db.Decimal(14, 2)
+  tdsSection     String?
+  tdsAmount      Decimal      @default(0) @db.Decimal(14, 2)
+  method         String?
+  paidAt         DateTime
+  reconciled     Boolean      @default(false)
+  idempotencyKey String?      @unique
+
+  @@unique([orgId, refNo])
+  @@index([orgId, paidAt])
+}
+
+// --------------------------- expense -------------------------
+
+model ExpenseCategory {
+  id    String @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id])
+  name  String
+
+  expenses Expense[]
+
+  @@index([orgId])
+}
+
+model CostCode {
+  id    String @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id])
+  code  String
+  name  String
+
+  expenses Expense[]
+
+  @@unique([orgId, code])
+}
+
+model Expense {
+  id            String        @id @default(cuid())
+  orgId         String
+  org           Organization  @relation(fields: [orgId], references: [id])
+  refNo         String
+  projectId     String
+  project       Project       @relation(fields: [projectId], references: [id])
+  submittedById String
+  submittedBy   User          @relation(fields: [submittedById], references: [id])
+  categoryId    String?
+  category      ExpenseCategory? @relation(fields: [categoryId], references: [id])
+  costCodeId    String?
+  costCode      CostCode?     @relation(fields: [costCodeId], references: [id])
+  description   String
+  amount        Decimal       @db.Decimal(14, 2)
+  expenseDate   DateTime
+  receiptDocId  String?
+  status        ExpenseStatus @default(PENDING)
+  offlineSynced Boolean       @default(false)
+  clientRef     String?       @unique
+  createdAt     DateTime      @default(now())
+
+  @@unique([orgId, refNo])
+  @@index([orgId, projectId, status])
+}
+
+// ---------------------- people & assets ----------------------
+
+model Equipment {
+  id               String    @id @default(cuid())
+  orgId            String
+  org              Organization @relation(fields: [orgId], references: [id])
+  name             String
+  code             String?
+  maintenanceDueAt DateTime?
+
+  logs EquipmentLog[]
+
+  @@index([orgId])
+}
+
+model EquipmentLog {
+  id          String    @id @default(cuid())
+  orgId       String
+  equipmentId String
+  equipment   Equipment @relation(fields: [equipmentId], references: [id])
+  projectId   String
+  project     Project   @relation(fields: [projectId], references: [id])
+  usageDate   DateTime  @db.Date
+  hours       Decimal   @db.Decimal(6, 2)
+  notes       String?
+
+  @@index([orgId, equipmentId, usageDate])
+}
+
+// ------------------------ cross-cutting ----------------------
+
+// Polymorphic attachment: entityType/entityId point at any row
+// (PROJECT, PURCHASE_ORDER, EXPENSE, TIME_ENTRY, INSPECTION_ITEM…).
+model Document {
+  id           String   @id @default(cuid())
+  orgId        String
+  org          Organization @relation(fields: [orgId], references: [id])
+  uploadedById String?
+  uploadedBy   User?    @relation(fields: [uploadedById], references: [id])
+  entityType   String
+  entityId     String
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String
+  createdAt    DateTime @default(now())
+
+  @@index([orgId, entityType, entityId])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id])
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  title     String
+  body      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([orgId, userId, readAt])
+}
+
+// The non-negotiable approval trail: every approve / reject /
+// reverse on an approvable entity, tied to a logged-in actor.
+// Reversal never deletes — it appends a REVERSED action.
+model ApprovalAction {
+  id         String         @id @default(cuid())
+  orgId      String
+  org        Organization   @relation(fields: [orgId], references: [id])
+  entityType ApprovalEntity
+  entityId   String
+  action     ApprovalVerb
+  actorId    String
+  actor      User           @relation(fields: [actorId], references: [id])
+  note       String?
+  createdAt  DateTime       @default(now())
+
+  @@index([orgId, entityType, entityId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  orgId      String
+  org        Organization @relation(fields: [orgId], references: [id])
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entityType String?
+  entityId   String?
+  meta       Json?
+  createdAt  DateTime @default(now())
+
+  @@index([orgId, createdAt])
+}
+
+// Human-readable sequential refs, e.g. PO-2026-0001:
+// increment inside the same transaction as the insert.
+model RefSequence {
+  id     String @id @default(cuid())
+  orgId  String
+  org    Organization @relation(fields: [orgId], references: [id])
+  entity String
+  year   Int
+  next   Int    @default(1)
+
+  @@unique([orgId, entity, year])
+}

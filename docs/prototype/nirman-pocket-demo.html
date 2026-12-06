@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Nirman One">
+<meta name="theme-color" content="#1c1917">
+<title>Nirman One — Construction ERP</title>
+<style>
+  :root{
+    --bitumen:#1c1917; --bitumen-2:#292524;
+    --surface:#f5f5f4; --card:#fff; --line:#e7e5e4;
+    --ink:#1c1917; --muted:#78716c; --faint:#a8a29e;
+    --amber:#fbbf24; --amber-soft:#fef3c7; --amber-line:#fcd34d;
+    --ok:#047857; --ok-soft:#d1fae5;
+    --alert:#b91c1c; --alert-soft:#fee2e2;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--surface); color:var(--ink);
+    font-family:var(--sans); font-size:15px; line-height:1.45;
+    -webkit-font-smoothing:antialiased;
+    padding-bottom:calc(64px + env(safe-area-inset-bottom));
+  }
+  .num{font-family:var(--mono); font-variant-numeric:tabular-nums; letter-spacing:-.02em}
+
+  /* ---------- top bar ---------- */
+  .top{
+    position:sticky; top:0; z-index:20;
+    background:var(--bitumen); color:#fff;
+    padding:calc(10px + env(safe-area-inset-top)) 16px 10px;
+    display:flex; align-items:center; justify-content:space-between;
+  }
+  .brand{font-weight:700; letter-spacing:-.02em; line-height:1.1}
+  .brand span{display:block; font-size:11px; font-weight:400; color:#a8a29e; letter-spacing:0}
+  .demo-chip{
+    font-size:10px; text-transform:uppercase; letter-spacing:.09em; font-weight:600;
+    color:var(--amber); border:1px solid #57534e; border-radius:4px; padding:3px 7px;
+  }
+
+  /* ---------- layout ---------- */
+  main{padding:16px 16px 8px; max-width:560px; margin:0 auto}
+  .page{display:none; animation:rise .22s ease-out}
+  .page.on{display:block}
+  @keyframes rise{from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none}}
+  @media (prefers-reduced-motion:reduce){.page{animation:none}}
+
+  h1{font-size:20px; font-weight:700; letter-spacing:-.03em; margin:0}
+  .sub{font-size:12.5px; color:var(--muted); margin:2px 0 14px}
+  .eyebrow{
+    font-family:var(--mono); font-size:10px; text-transform:uppercase;
+    letter-spacing:.12em; color:var(--faint);
+  }
+
+  .card{
+    background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:14px; margin-bottom:10px;
+  }
+  .card.tap{cursor:pointer}
+  .card.tap:active{background:#fafaf9}
+  .card.lead{border-left:3px solid var(--amber)}
+
+  .row{display:flex; align-items:flex-start; justify-content:space-between; gap:10px}
+  .name{font-weight:600; letter-spacing:-.01em}
+  .meta{font-size:12px; color:var(--muted); margin-top:1px}
+
+  /* ---------- the signature: surveyor's cost tag ---------- */
+  .tag{
+    display:inline-flex; align-items:baseline; gap:4px;
+    background:var(--amber); color:var(--bitumen);
+    font-family:var(--mono); font-variant-numeric:tabular-nums;
+    font-weight:700; font-size:13px; padding:4px 9px 4px 12px;
+    clip-path:polygon(6px 0,100% 0,100% 100%,6px 100%,0 50%);
+  }
+  .tag small{font-family:var(--sans); font-size:10px; font-weight:600; opacity:.72}
+  .tag.big{font-size:24px; padding:7px 13px 7px 18px}
+  .tag.big small{font-size:12px}
+
+  .pill{
+    display:inline-block; font-size:11px; font-weight:600; padding:2px 8px;
+    border-radius:5px; white-space:nowrap;
+  }
+  .pill.ok{background:var(--ok-soft); color:var(--ok)}
+  .pill.warn{background:var(--amber-soft); color:#92400e}
+  .pill.bad{background:var(--alert-soft); color:var(--alert)}
+  .pill.mute{background:var(--line); color:var(--muted)}
+
+  .bar{height:5px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:10px}
+  .bar i{display:block; height:100%; background:var(--bitumen)}
+  .bar.cost i{background:var(--amber)}
+  .barfoot{display:flex; justify-content:space-between; font-size:11px; color:var(--muted); margin-top:4px}
+
+  .grid{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+  .stat{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:11px}
+  .stat b{display:block; font-family:var(--mono); font-variant-numeric:tabular-nums;
+          font-size:16px; font-weight:700; margin-top:3px; letter-spacing:-.02em}
+  .stat span{font-size:11px; color:var(--muted)}
+
+  .list{border-top:1px solid var(--line); margin-top:10px; padding-top:8px}
+  .item{display:flex; justify-content:space-between; align-items:center; gap:10px; padding:6px 0}
+  .item + .item{border-top:1px solid #f5f5f4}
+
+  .avatar{
+    width:32px; height:32px; border-radius:50%; background:var(--line);
+    display:flex; align-items:center; justify-content:center;
+    font-size:11px; font-weight:700; color:var(--muted); flex:none;
+  }
+
+  .banner{
+    display:flex; gap:8px; align-items:center; background:var(--amber-soft);
+    border:1px solid var(--amber-line); color:#92400e;
+    border-radius:12px; padding:10px 12px; font-size:13px; margin-bottom:10px;
+  }
+
+  button{font-family:inherit; font-size:14px}
+  .btn{
+    background:var(--bitumen); color:#fff; border:0; border-radius:9px;
+    padding:9px 15px; font-weight:600; min-height:38px;
+  }
+  .btn:active{background:var(--bitumen-2)}
+  .btn.ghost{background:none; color:var(--muted); font-size:12px; text-decoration:underline; padding:6px 0; min-height:auto}
+  .back{background:none; border:0; color:var(--muted); font-size:13px; padding:0 0 10px; display:flex; gap:5px; align-items:center}
+
+  .ledger{display:flex; justify-content:space-between; font-size:13px; padding:3px 0}
+  .ledger span:last-child{font-family:var(--mono); font-variant-numeric:tabular-nums}
+  .ledger.total{border-top:1px solid var(--line); margin-top:6px; padding-top:7px; font-weight:700}
+  .ledger.minus span:last-child{color:var(--alert)}
+
+  /* ---------- tab bar ---------- */
+  nav{
+    position:fixed; left:0; right:0; bottom:0; z-index:30;
+    background:var(--bitumen); display:flex;
+    padding-bottom:env(safe-area-inset-bottom);
+    border-top:1px solid #292524;
+  }
+  nav button{
+    flex:1; background:none; border:0; color:#78716c;
+    padding:9px 2px 8px; font-size:10px; font-weight:600;
+    display:flex; flex-direction:column; align-items:center; gap:3px; min-height:52px;
+  }
+  nav button.on{color:var(--amber)}
+  nav svg{width:20px; height:20px; stroke:currentColor; fill:none; stroke-width:1.7;
+          stroke-linecap:round; stroke-linejoin:round}
+  .dot{position:absolute; top:6px; margin-left:17px; width:6px; height:6px;
+       background:var(--amber); border-radius:50%}
+  .foot{text-align:center; font-size:11px; color:var(--faint); padding:14px 20px 4px; line-height:1.5}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="brand">Nirman One<span>Acme Constructions Pvt Ltd</span></div>
+  <div class="demo-chip">Sample data</div>
+</div>
+
+<main>
+
+<!-- ============ PROJECTS ============ -->
+<section class="page on" id="p-projects">
+  <h1>Projects</h1>
+  <p class="sub">Three live sites. Every figure below is built from purchase orders, stock movements and bills — not typed in.</p>
+  <div id="projectList"></div>
+  <p class="foot">Tap a project to see its cost breakdown.</p>
+</section>
+
+<section class="page" id="p-detail"></section>
+
+<!-- ============ ORDERS ============ -->
+<section class="page" id="p-orders">
+  <h1>Order / Purchase</h1>
+  <p class="sub">Every line carries its own rate per unit. Those rates are what produce the cost per square foot.</p>
+  <div id="orderList"></div>
+</section>
+
+<!-- ============ STOCK ============ -->
+<section class="page" id="p-stock">
+  <h1>Inventory / Stock</h1>
+  <p class="sub">Material on hand at each site. Goods in on an MRN against a purchase order, out on an issue slip.</p>
+  <div id="stockList"></div>
+</section>
+
+<!-- ============ ACCOUNTS ============ -->
+<section class="page" id="p-accounts">
+  <h1>Accounts</h1>
+  <p class="sub">One ledger. GST split by place of supply, retention withheld on running bills, TDS deducted on vendor payments.</p>
+  <div id="accountsList"></div>
+</section>
+
+<!-- ============ EXPENSE ============ -->
+<section class="page" id="p-expense">
+  <h1>Expense</h1>
+  <p class="sub">Cost-coded and approved by a named person. Anything above ₹50,000 needs the owner.</p>
+  <div id="expenseList"></div>
+</section>
+
+</main>
+
+<nav id="tabs"></nav>
+
+<script>
+/* ---------------- data ---------------- */
+const PROJECTS = [
+  {id:"p1", name:"Shree Residency — Tower B", client:"Mehta Developers", city:"Pune",
+   area:42000, contract:92000000, billed:46000000, collected:39000000, purchases:35000000,
+   stock:1740000, expApproved:273000, expPending:1, progress:62, phase:"Superstructure — L9 slab", ok:true},
+  {id:"p2", name:"Galaxy Business Park — Ph 1", client:"Orbit Estates LLP", city:"Ahmedabad",
+   area:68000, contract:158000000, billed:31000000, collected:22000000, purchases:42000000,
+   stock:2410000, expApproved:31240, expPending:1, progress:38, phase:"Foundation & plinth", ok:false},
+  {id:"p3", name:"Kaveri Villas (12 units)", client:"Kaveri Homes", city:"Mysuru",
+   area:26400, contract:61000000, billed:56000000, collected:53000000, purchases:31000000,
+   stock:390000, expApproved:0, expPending:1, progress:81, phase:"Finishes & painting", ok:true},
+];
+
+const ORDERS = [
+  {id:"PO-2026-0041", project:"p1", vendor:"Sagar Cement Agencies", gstin:"27AAACS4021F1Z5",
+   date:"02 Jul", status:"Received", lines:[{n:"OPC 53 Cement", hsn:"2523", q:1200, u:"bag", r:392}]},
+  {id:"PO-2026-0038", project:"p1", vendor:"Vikram Steels", gstin:"27AABCV8812H1ZK",
+   date:"24 Jun", status:"Received", lines:[
+     {n:"TMT Fe550 — 12 mm", hsn:"7214", q:18.5, u:"MT", r:56400},
+     {n:"TMT Fe550 — 8 mm", hsn:"7214", q:6, u:"MT", r:57900}]},
+  {id:"PO-2026-0044", project:"p2", vendor:"Shakti Aggregates", gstin:"24AAKFS3310Q1Z2",
+   date:"04 Jul", status:"In transit", lines:[
+     {n:"M-sand", hsn:"2505", q:5200, u:"cft", r:62},
+     {n:"Aggregate — 20 mm", hsn:"2517", q:3800, u:"cft", r:48}]},
+  {id:"PO-2026-0046", project:"p3", vendor:"Deccan Paint House", gstin:"29AAGCD1190L1ZN",
+   date:"01 Jul", status:"Approved", lines:[
+     {n:"Exterior emulsion", hsn:"3209", q:240, u:"ltr", r:310},
+     {n:"Wall putty", hsn:"3214", q:90, u:"bag", r:640}]},
+];
+
+const STOCK = [
+  {site:"Tower B site", items:[
+    {n:"OPC 53 Cement", q:340, u:"bag", min:200},
+    {n:"TMT Fe550 — 12 mm", q:6.2, u:"MT", min:4},
+    {n:"Red clay bricks", q:14500, u:"nos", min:8000},
+    {n:"Binding wire", q:180, u:"kg", min:100}]},
+  {site:"Galaxy Ph-1 yard", items:[
+    {n:"M-sand", q:900, u:"cft", min:1500},
+    {n:"Aggregate — 20 mm", q:2200, u:"cft", min:1200},
+    {n:"Shuttering plywood", q:60, u:"sheet", min:80},
+    {n:"TMT Fe550 — 16 mm", q:9.5, u:"MT", min:6}]},
+];
+
+const BILLS = [
+  {id:"RA-2026-0004", project:"Shree Residency — Tower B", work:12800000, ret:5, gst:18, status:"Certified"},
+  {id:"RA-2026-0002", project:"Galaxy Business Park — Ph 1", work:9400000, ret:5, gst:18, status:"Awaiting certification"},
+  {id:"RA-2026-0006", project:"Kaveri Villas (12 units)", work:6150000, ret:5, gst:18, status:"Paid"},
+];
+
+const PAYABLES = [
+  {v:"Vikram Steels", amt:1840000, due:"12 Jul", tds:36800, late:false},
+  {v:"Sagar Cement Agencies", amt:470400, due:"05 Jul", tds:9408, late:true},
+];
+
+let EXPENSES = [
+  {id:"EXP-2026-0012", project:"p1", desc:"Diesel — JCB & mixer", code:"CC-SITE", date:"06 Jul", amt:18600, status:"Pending"},
+  {id:"EXP-2026-0011", project:"p1", desc:"Labour payment — week 27", code:"CC-STR", date:"05 Jul", amt:264000, status:"Approved", by:"Priya Nair · Owner", at:"05 Jul"},
+  {id:"EXP-2026-0010", project:"p2", desc:"Scaffolding rental — July", code:"CC-STR", date:"03 Jul", amt:96000, status:"Pending"},
+  {id:"EXP-2026-0009", project:"p2", desc:"Site electricity bill", code:"CC-SITE", date:"02 Jul", amt:31240, status:"Approved", by:"Arjun Shah · Project Manager", at:"02 Jul"},
+  {id:"EXP-2026-0008", project:"p3", desc:"Painting labour — block C", code:"CC-FIN", date:"04 Jul", amt:112000, status:"Pending"},
+];
+
+const CREW = [
+  {p:"p1", n:"Ramesh Pawar", in:"07:58 am", fence:true},
+  {p:"p1", n:"Suresh Jadhav", in:"08:04 am", fence:true},
+  {p:"p1", n:"Anil More", in:"08:21 am", fence:false},
+  {p:"p2", n:"Bhavesh Patel", in:"08:00 am", fence:true},
+  {p:"p3", n:"Manju D", in:"08:12 am", fence:true},
+];
+
+const CHECKS = [
+  {p:"p1", title:"L9 slab — pre-pour checklist", status:"In progress", items:[
+    {d:"Rebar spacing per drawing", r:"Pass", photo:true},
+    {d:"Shuttering alignment & supports", r:"Pass", photo:true},
+    {d:"Electrical conduits placed", r:"Pending", photo:false}]},
+  {p:"p3", title:"Block C — paint finish", status:"Passed", items:[
+    {d:"Surface prep / putty cured", r:"Pass", photo:true},
+    {d:"Two coats, shade match", r:"Pass", photo:true}]},
+];
+
+/* ---------------- helpers ---------------- */
+const inr = n => "₹" + Math.round(n).toLocaleString("en-IN");
+const short = n => Math.abs(n) >= 1e7 ? "₹" + (n/1e7).toFixed(2) + " Cr"
+                 : Math.abs(n) >= 1e5 ? "₹" + (n/1e5).toFixed(1) + " L" : inr(n);
+const el = h => { const d = document.createElement("div"); d.innerHTML = h.trim(); return d.firstElementChild; };
+const proj = id => PROJECTS.find(p => p.id === id);
+const perSqft = p => p.purchases / p.area;
+const initials = n => n.split(" ").map(w => w[0]).join("").slice(0,2);
+
+/* ---------------- projects ---------------- */
+function renderProjects(){
+  document.getElementById("projectList").innerHTML = PROJECTS.map(p => `
+    <div class="card tap lead" data-open="${p.id}">
+      <div class="row">
+        <div>
+          <div class="name">${p.name}</div>
+          <div class="meta">${p.city} · ${p.client}</div>
+        </div>
+        <span class="pill ${p.ok ? "ok" : "bad"}">${p.ok ? "On track" : "At risk"}</span>
+      </div>
+      <div class="row" style="margin-top:11px; align-items:center">
+        <div class="meta">${p.phase}</div>
+        <span class="tag">${inr(perSqft(p))}<small>/sqft</small></span>
+      </div>
+      <div class="bar"><i style="width:${p.progress}%"></i></div>
+      <div class="barfoot num"><span>${p.progress}% complete</span><span>${short(p.contract)} contract</span></div>
+    </div>`).join("");
+}
+
+function renderDetail(id){
+  const p = proj(id);
+  const committed = p.purchases + p.expApproved;
+  const crew = CREW.filter(c => c.p === id);
+  const checks = CHECKS.filter(c => c.p === id);
+
+  document.getElementById("p-detail").innerHTML = `
+    <button class="back" data-back>← All projects</button>
+    <div class="row">
+      <div>
+        <h1 style="font-size:18px">${p.name}</h1>
+        <div class="meta num">${p.area.toLocaleString("en-IN")} sqft · ${p.client}</div>
+      </div>
+      <span class="pill ${p.ok ? "ok" : "bad"}">${p.ok ? "On track" : "At risk"}</span>
+    </div>
+
+    <div style="display:flex; align-items:center; gap:11px; margin:16px 0 14px">
+      <span class="tag big">${inr(perSqft(p))}<small>/sqft</small></span>
+      <div style="font-size:11px; color:var(--muted); line-height:1.4">
+        purchase cost per square foot<br>across ${ORDERS.filter(o=>o.project===id).length} purchase orders
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="stat"><span class="eyebrow">Account</span><b>${short(p.billed)}</b><span>billed · ${short(p.collected)} in</span></div>
+      <div class="stat"><span class="eyebrow">Inventory</span><b>${short(p.stock)}</b><span>on site</span></div>
+      <div class="stat"><span class="eyebrow">Order</span><b>${short(p.purchases)}</b><span>committed</span></div>
+      <div class="stat"><span class="eyebrow">Expense</span><b>${short(p.expApproved)}</b><span>${p.expPending} awaiting approval</span></div>
+    </div>
+
+    <div class="card" style="margin-top:10px">
+      <div class="row"><span class="eyebrow">Committed vs contract</span>
+        <span class="num" style="font-size:12px">${short(committed)} / ${short(p.contract)}</span></div>
+      <div class="bar cost"><i style="width:${Math.min(100, committed/p.contract*100)}%"></i></div>
+    </div>
+
+    ${crew.length ? `
+    <div class="card">
+      <div class="row"><span class="eyebrow">Attendance · today</span>
+        <span style="font-size:11px; color:var(--faint)">selfie + geofence</span></div>
+      <div class="list" style="border-top:0; padding-top:4px">
+        ${crew.map(c => `
+          <div class="item">
+            <div style="display:flex; gap:9px; align-items:center; min-width:0">
+              <div class="avatar">${initials(c.n)}</div>
+              <div style="min-width:0">
+                <div style="font-size:13.5px">${c.n}</div>
+                <div class="meta">clocked in ${c.in} · photo captured</div>
+              </div>
+            </div>
+            <span class="pill ${c.fence ? "ok" : "warn"}">${c.fence ? "on site" : "review"}</span>
+          </div>`).join("")}
+      </div>
+    </div>` : ""}
+
+    ${checks.map(k => `
+    <div class="card">
+      <div class="row"><span class="eyebrow">Inspection</span>
+        <span class="pill ${k.status === "Passed" ? "ok" : "mute"}">${k.status}</span></div>
+      <div class="name" style="font-size:14px; margin-top:3px">${k.title}</div>
+      <div class="list">
+        ${k.items.map(i => `
+          <div class="item">
+            <span style="font-size:13.5px">${i.d}</span>
+            <span style="display:flex; gap:7px; align-items:center">
+              ${i.photo ? '<svg width="14" height="14" viewBox="0 0 24 24" stroke="#a8a29e" fill="none" stroke-width="1.8"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>' : ""}
+              <span class="pill ${i.r === "Pass" ? "ok" : "mute"}">${i.r}</span>
+            </span>
+          </div>`).join("")}
+      </div>
+      <div style="font-size:11px; color:var(--faint); margin-top:8px">A photo is required before any item can be marked pass or fail.</div>
+    </div>`).join("")}
+
+    <div class="card">
+      <span class="eyebrow">Daily log · 06 Jul</span>
+      <p style="font-size:13.5px; margin:5px 0 0">L9 slab shuttering 80% done. Two mixers, 34 workers on site. Cement adequate; steel binding starts tomorrow.</p>
+      <div class="meta" style="margin-top:6px">Written offline by the site supervisor · synced 6:41 pm</div>
+    </div>`;
+}
+
+/* ---------------- orders ---------------- */
+function renderOrders(){
+  document.getElementById("orderList").innerHTML = ORDERS.map((o,i) => {
+    const total = o.lines.reduce((s,l) => s + l.q*l.r, 0);
+    const tone = o.status === "Received" ? "ok" : o.status === "In transit" ? "warn" : "mute";
+    return `
+    <div class="card">
+      <div class="tap" data-po="${i}">
+        <div class="row">
+          <div>
+            <span class="eyebrow">${o.id}</span>
+            <div class="name" style="margin-top:2px">${o.vendor}</div>
+            <div class="meta num" style="font-size:11px">${o.gstin}</div>
+          </div>
+          <span class="pill ${tone}">${o.status}</span>
+        </div>
+        <div class="row" style="margin-top:9px; align-items:center">
+          <span class="meta">${proj(o.project).name.split(" — ")[0]} · ${o.date}</span>
+          <span class="num" style="font-weight:700">${short(total)} ▾</span>
+        </div>
+      </div>
+      <div class="list" id="po${i}" hidden>
+        ${o.lines.map(l => `
+          <div class="item">
+            <div style="min-width:0">
+              <div style="font-size:13.5px">${l.n}</div>
+              <div class="meta num" style="font-size:11px">HSN ${l.hsn}</div>
+            </div>
+            <div class="num" style="text-align:right; white-space:nowrap; font-size:12.5px">
+              <span style="color:var(--muted)">${l.q} ${l.u} ×</span>
+              <b style="color:#92400e"> ${inr(l.r)}/${l.u}</b>
+            </div>
+          </div>`).join("")}
+        <div style="font-size:11px; color:var(--faint); padding-top:7px">Rates shown before GST. Input credit is tracked in Accounts.</div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+/* ---------------- stock ---------------- */
+function renderStock(){
+  const low = STOCK.flatMap(s => s.items).filter(i => i.q < i.min).length;
+  document.getElementById("stockList").innerHTML =
+    (low ? `<div class="banner">${low} items have fallen below their minimum level</div>` : "") +
+    STOCK.map(s => `
+      <div class="card">
+        <div class="eyebrow">${s.site}</div>
+        <div class="list" style="border-top:0; padding-top:4px">
+          ${s.items.map(i => {
+            const isLow = i.q < i.min;
+            return `<div class="item">
+              <div>
+                <div style="font-size:13.5px">${i.n}</div>
+                <div class="meta num" style="font-size:11px">minimum ${i.min} ${i.u}</div>
+              </div>
+              <div class="num" style="font-weight:700; text-align:right; color:${isLow ? "var(--alert)" : "inherit"}">
+                ${i.q} ${i.u}${isLow ? '<div style="font-family:var(--sans); font-size:10px; font-weight:600">reorder</div>' : ""}
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>`).join("");
+}
+
+/* ---------------- accounts ---------------- */
+function renderAccounts(){
+  const bills = BILLS.map(b => {
+    const ret = b.work * b.ret/100, taxable = b.work - ret;
+    const half = taxable * b.gst/200, total = taxable + half*2;
+    const tone = b.status === "Paid" ? "ok" : b.status === "Certified" ? "warn" : "mute";
+    return `
+    <div class="card">
+      <div class="row">
+        <div><span class="eyebrow">${b.id} · SAC 9954</span>
+          <div class="name" style="margin-top:2px; font-size:14px">${b.project}</div></div>
+        <span class="pill ${tone}">${b.status}</span>
+      </div>
+      <div style="margin-top:10px">
+        <div class="ledger"><span style="color:var(--muted)">Work done this bill</span><span>${inr(b.work)}</span></div>
+        <div class="ledger minus"><span style="color:var(--muted)">Retention withheld ${b.ret}%</span><span>− ${inr(ret)}</span></div>
+        <div class="ledger"><span style="color:var(--muted)">CGST 9% + SGST 9%</span><span>${inr(half*2)}</span></div>
+        <div class="ledger total"><span>Net receivable</span><span>${inr(total)}</span></div>
+      </div>
+    </div>`;
+  }).join("");
+
+  const pay = PAYABLES.map(p => `
+    <div class="card">
+      <div class="row">
+        <div>
+          <div class="name">${p.v}</div>
+          <div class="meta">Due ${p.due} · TDS 194C withheld ${inr(p.tds)}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="num" style="font-weight:700">${short(p.amt)}</div>
+          <span class="pill ${p.late ? "bad" : "mute"}">${p.late ? "Overdue" : "Scheduled"}</span>
+        </div>
+      </div>
+    </div>`).join("");
+
+  // Posted to date: each bill debits receivable + retention; each approved
+  // expense debits project cost. Both sides always move together.
+  const posted = BILLS.reduce((s,b) => s + b.work + (b.work - b.work*b.ret/100)*b.gst/100, 0)
+               + EXPENSES.filter(e => e.status === "Approved").reduce((s,e) => s + e.amt, 0);
+
+  document.getElementById("accountsList").innerHTML = `
+    <div class="card" style="background:var(--bitumen); border-color:var(--bitumen)">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px">
+        <div style="min-width:0">
+          <div class="eyebrow" style="color:#a8a29e">Trial balance</div>
+          <div class="num" style="color:#fff; font-weight:700; font-size:15px; margin-top:3px">
+            Dr ${inr(posted)} &nbsp;=&nbsp; Cr ${inr(posted)}
+          </div>
+        </div>
+        <span class="pill ok">Balanced</span>
+      </div>
+      <div style="color:#a8a29e; font-size:11px; margin-top:7px">Every bill, payment and approved expense posts to both sides at once — the books cannot drift out of balance.</div>
+    </div>
+    <div class="eyebrow" style="margin:14px 0 7px">Running account bills</div>
+    ${bills}
+    <div class="eyebrow" style="margin:14px 0 7px">Payable to vendors</div>
+    ${pay}`;
+}
+
+/* ---------------- expenses ---------------- */
+function renderExpenses(){
+  document.getElementById("expenseList").innerHTML = EXPENSES.map(e => `
+    <div class="card">
+      <div class="row">
+        <div>
+          <div class="name" style="font-size:14px">${e.desc}</div>
+          <div class="meta">${proj(e.project).name.split(" — ")[0]} · ${e.date} · <span class="num">${e.code}</span></div>
+        </div>
+        <div class="num" style="font-weight:700; white-space:nowrap">${inr(e.amt)}</div>
+      </div>
+      <div class="row" style="margin-top:10px; align-items:center">
+        ${e.status === "Approved"
+          ? `<span style="font-size:11.5px; color:var(--ok)">✓ Approved · ${e.by} · ${e.at}</span>
+             <button class="btn ghost" data-reverse="${e.id}">Reverse</button>`
+          : `<span style="font-size:11.5px; color:#92400e">Awaiting approval${e.amt > 50000 ? " · owner only" : ""}</span>
+             <button class="btn" data-approve="${e.id}">Approve</button>`}
+      </div>
+    </div>`).join("") +
+    `<p class="foot">Approvals and reversals are never anonymous — the name and time are stored with the record and cannot be edited away.</p>`;
+}
+
+/* ---------------- tabs ---------------- */
+const TABS = [
+  {id:"projects", label:"Projects", d:"M3 21h18M5 21V7l7-4 7 4v14M9 21v-5h6v5"},
+  {id:"orders", label:"Orders", d:"M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0"},
+  {id:"stock", label:"Stock", d:"M21 16V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"},
+  {id:"accounts", label:"Accounts", d:"M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11M20 10v11M8 14v3M16 14v3"},
+  {id:"expense", label:"Expense", d:"M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1zM8 8h8M8 12h8M8 16h4"},
+];
+
+function pendingCount(){ return EXPENSES.filter(e => e.status === "Pending").length; }
+
+function renderTabs(active){
+  document.getElementById("tabs").innerHTML = TABS.map(t => `
+    <button data-tab="${t.id}" class="${t.id === active ? "on" : ""}">
+      ${t.id === "expense" && pendingCount() ? '<span class="dot"></span>' : ""}
+      <svg viewBox="0 0 24 24"><path d="${t.d}"/></svg>${t.label}
+    </button>`).join("");
+}
+
+function show(id){
+  document.querySelectorAll(".page").forEach(p => p.classList.remove("on"));
+  document.getElementById("p-" + id).classList.add("on");
+  renderTabs(id === "detail" ? "projects" : id);
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- events ---------------- */
+document.addEventListener("click", ev => {
+  const t = ev.target.closest("[data-tab],[data-open],[data-back],[data-po],[data-approve],[data-reverse]");
+  if(!t) return;
+
+  if(t.dataset.tab) return show(t.dataset.tab);
+  if(t.dataset.open){ renderDetail(t.dataset.open); return show("detail"); }
+  if(t.dataset.back) return show("projects");
+  if(t.dataset.po !== undefined){
+    const box = document.getElementById("po" + t.dataset.po);
+    box.hidden = !box.hidden;
+    return;
+  }
+  if(t.dataset.approve){
+    const e = EXPENSES.find(x => x.id === t.dataset.approve);
+    Object.assign(e, {status:"Approved", by:"Priya Nair · Owner", at:"just now"});
+    renderExpenses(); renderAccounts(); renderTabs("expense");
+    return;
+  }
+  if(t.dataset.reverse){
+    const e = EXPENSES.find(x => x.id === t.dataset.reverse);
+    Object.assign(e, {status:"Pending", by:null, at:null});
+    renderExpenses(); renderAccounts(); renderTabs("expense");
+  }
+});
+
+/* ---------------- boot ---------------- */
+renderProjects(); renderOrders(); renderStock(); renderAccounts(); renderExpenses(); renderTabs("projects");
+</script>
+</body>
+</html>
