@@ -1,0 +1,17 @@
+# Manually applies database migrations to your hosted (Neon) database.
+# Run from GitHub: Actions -> "Migrate production database" -> Run workflow.
+# Needs two repository secrets: PROD_DATABASE_ADMIN_URL and PROD_APP_USER_PASSWORD.
+name: Migrate production database
+on: workflow_dispatch
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: node scripts/migrate.mjs
+        env:
+          DATABASE_ADMIN_URL: ${{ secrets.PROD_DATABASE_ADMIN_URL }}
+          APP_USER_PASSWORD: ${{ secrets.PROD_APP_USER_PASSWORD }}

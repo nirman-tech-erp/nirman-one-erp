@@ -16,7 +16,9 @@
     "seed:mine": "node scripts/seed-my-company.mjs",
     "doctor": "node scripts/check-prereqs.mjs",
     "dev:web": "npm run dev -w @erp/web",
-    "build:web": "npm run build -w @erp/web"
+    "build:web": "npm run build -w @erp/web",
+    "start": "node scripts/start-prod.mjs",
+    "build": "npm run build -w @erp/web"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.7",

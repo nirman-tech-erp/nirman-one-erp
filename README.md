@@ -2,6 +2,7 @@
 
 > **New here?** Read [`docs/PREREQUISITES.md`](docs/PREREQUISITES.md), run `npm run doctor`, then follow the Windows setup guide in [`docs/reference/SETUP-GUIDE.pdf`](docs/reference/SETUP-GUIDE.pdf).
 > Windows quick start: `setup-windows.bat` (once) → `start-windows.bat`. GitHub: [`docs/GITHUB-PUSH.md`](docs/GITHUB-PUSH.md).
+> Free hosting: [`docs/DEPLOY-FREE.md`](docs/DEPLOY-FREE.md) (GitHub + Neon + Render).
 
 
 Phase 2 foundation slice. Built and verified in a sandbox on 08 Jul 2026; see status below for exactly what is proven vs pending.

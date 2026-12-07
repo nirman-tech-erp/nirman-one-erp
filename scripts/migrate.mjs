@@ -29,27 +29,29 @@ async function connect(urlString) {
   return c;
 }
 
-// 1. Create the database if it isn't there yet.
-const maintenanceUrl = new URL(adminUrl);
-maintenanceUrl.pathname = "/postgres";
-let admin;
+// 1. Make sure the database exists. Managed hosts (Neon, DigitalOcean...) already
+//    give you one, so try connecting to it directly first and only fall back to
+//    creating it (local PostgreSQL case).
+let direct;
 try {
-  admin = await connect(maintenanceUrl.toString());
+  direct = await connect(adminUrl);
+  await direct.end();
 } catch (err) {
-  console.error(
-    `\nCould not reach PostgreSQL at ${target.host}.\n` +
-    "Check that PostgreSQL is installed and running, and that the password in .env is correct.\n" +
-    `(${err.message})\n`
-  );
-  process.exit(1);
-}
-
-const exists = await admin.query("SELECT 1 FROM pg_database WHERE datname = $1", [dbName]);
-if (!exists.rowCount) {
-  await admin.query(`CREATE DATABASE ${JSON.stringify(dbName).replace(/"/g, '"')}`);
+  if (err.code !== "3D000") {
+    console.error(
+      `\nCould not reach PostgreSQL at ${target.host}.\n` +
+      "Check that PostgreSQL is installed and running, and that the password is correct.\n" +
+      `(${err.message})\n`
+    );
+    process.exit(1);
+  }
+  const maintenanceUrl = new URL(adminUrl);
+  maintenanceUrl.pathname = "/postgres";
+  const admin = await connect(maintenanceUrl.toString());
+  await admin.query(`CREATE DATABASE "${dbName.replace(/"/g, '""')}"`);
   console.log(`Created database "${dbName}".`);
+  await admin.end();
 }
-await admin.end();
 
 // 2. Apply each migration once, in filename order.
 const db = await connect(adminUrl);
@@ -93,3 +95,13 @@ console.log(
     ? `\n${applied} migration${applied > 1 ? "s" : ""} applied. Database is ready.`
     : "\nDatabase was already up to date."
 );
+
+// 3. Hosted databases: replace the development password ("app") on app_user.
+//    Set APP_USER_PASSWORD (and use the same password in DATABASE_URL).
+if (process.env.APP_USER_PASSWORD) {
+  const pw = process.env.APP_USER_PASSWORD.replace(/'/g, "''");
+  const c = await connect(adminUrl);
+  await c.query(`ALTER ROLE app_user PASSWORD '${pw}'`);
+  await c.end();
+  console.log("app_user password updated from APP_USER_PASSWORD.");
+}

@@ -1,0 +1,24 @@
+# Render Blueprint — one free web service running API + web app together.
+services:
+  - type: web
+    name: nirman-one
+    runtime: node
+    plan: free
+    region: singapore          # closest Render region to India
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    autoDeployTrigger: checksPass   # deploy only after the CI workflow passes
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY_HOPS
+        value: "2"
+      - key: JWT_SECRET
+        generateValue: true      # Render creates a strong random value
+      - key: DATABASE_URL        # Neon connection string for app_user
+        sync: false
+      - key: WEB_ORIGIN          # https://<your-service>.onrender.com
+        sync: false

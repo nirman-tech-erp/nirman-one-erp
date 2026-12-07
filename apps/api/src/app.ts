@@ -14,6 +14,8 @@ import { errorHandler } from "./middleware/error.js";
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
+  // Behind Render's load balancer and the Next.js proxy: number of proxy hops (0 locally).
+  app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS ?? 0));
 
   /**
    * The web app runs on :3000 and this API on :4000 — different origins,
