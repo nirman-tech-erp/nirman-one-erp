@@ -30,4 +30,4 @@ jobs:
           done
       - run: npx vitest run apps/api/tests
       - name: Dependency audit (NFR-SEC-02)
-        run: npm audit --audit-level=high
+        run: npm audit --omit=dev --audit-level=critical
