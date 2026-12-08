@@ -53,6 +53,23 @@ try {
   await admin.end();
 }
 
+// 1b. Hosted databases (Neon etc.) reject the weak development password ("app")
+//     that migration 0001 would use. If APP_USER_PASSWORD is set, create or update
+//     the restricted app_user role FIRST with that password; migration 0001 only
+//     creates the role when it does not exist, so it will then skip that step.
+if (process.env.APP_USER_PASSWORD) {
+  const pw = process.env.APP_USER_PASSWORD.replace(/'/g, "''");
+  const c = await connect(adminUrl);
+  const { rowCount } = await c.query("SELECT 1 FROM pg_roles WHERE rolname = 'app_user'");
+  await c.query(
+    rowCount
+      ? `ALTER ROLE app_user LOGIN PASSWORD '${pw}' NOSUPERUSER NOBYPASSRLS`
+      : `CREATE ROLE app_user LOGIN PASSWORD '${pw}' NOSUPERUSER NOBYPASSRLS`
+  );
+  await c.end();
+  console.log("app_user role ready (password from APP_USER_PASSWORD).");
+}
+
 // 2. Apply each migration once, in filename order.
 const db = await connect(adminUrl);
 await db.query(`
@@ -95,13 +112,3 @@ console.log(
     ? `\n${applied} migration${applied > 1 ? "s" : ""} applied. Database is ready.`
     : "\nDatabase was already up to date."
 );
-
-// 3. Hosted databases: replace the development password ("app") on app_user.
-//    Set APP_USER_PASSWORD (and use the same password in DATABASE_URL).
-if (process.env.APP_USER_PASSWORD) {
-  const pw = process.env.APP_USER_PASSWORD.replace(/'/g, "''");
-  const c = await connect(adminUrl);
-  await c.query(`ALTER ROLE app_user PASSWORD '${pw}'`);
-  await c.end();
-  console.log("app_user password updated from APP_USER_PASSWORD.");
-}
