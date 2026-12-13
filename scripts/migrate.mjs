@@ -61,9 +61,12 @@ if (process.env.APP_USER_PASSWORD) {
   const pw = process.env.APP_USER_PASSWORD.replace(/'/g, "''");
   const c = await connect(adminUrl);
   const { rowCount } = await c.query("SELECT 1 FROM pg_roles WHERE rolname = 'app_user'");
+  // On re-runs only refresh the password: hosted admins (Neon) are not superusers,
+  // and Postgres refuses NOSUPERUSER/NOBYPASSRLS in ALTER ROLE from a non-superuser.
+  // The role was created without those powers, and a non-superuser cannot grant them.
   await c.query(
     rowCount
-      ? `ALTER ROLE app_user LOGIN PASSWORD '${pw}' NOSUPERUSER NOBYPASSRLS`
+      ? `ALTER ROLE app_user LOGIN PASSWORD '${pw}'`
       : `CREATE ROLE app_user LOGIN PASSWORD '${pw}' NOSUPERUSER NOBYPASSRLS`
   );
   await c.end();
