@@ -53,38 +53,29 @@ export const LoginSchema = z.object({
 export type LoginInput = z.infer<typeof LoginSchema>;
 
 export const Roles = [
-  "OWNER_ADMIN",      // the proprietor — full access, only role that can add people
-  "PROJECT_MANAGER",  // runs assigned sites end to end
-  "SITE_ENGINEER",    // civil engineer: schedule, inspections, daily progress
-  "SITE_SUPERVISOR",  // foreman: attendance, daily logs, expenses
-  "STORE_KEEPER",     // godown: receives material (MRN) and issues it
-  "ESTIMATOR",        // BOQ and rates
-  "ACCOUNTANT",       // books, invoices, payments — org-wide
-  "SUBCONTRACTOR",    // external, sees only its own POs and tasks
-  "CLIENT",           // external, read-only on its own project
+  "OWNER_ADMIN",      // the proprietor — every site, every rupee, the only role that adds people
+  "PROJECT_MANAGER",  // runs the sites they are put on, including the money for those sites
+  "SITE_ENGINEER",    // works on the sites they are put on — tasks, material, logs; never sees prices
 ] as const;
 export type Role = (typeof Roles)[number];
 
 /**
  * Who sees the whole company versus only the sites they are put on.
- * The owner needs the portfolio; the accountant needs every ledger.
- * Everyone else is scoped by explicit project assignment, so a site
- * engineer at one tower cannot read another site's rates or margins.
+ * Only the owner sees everything. Everyone else is scoped by explicit
+ * project assignment, so an engineer at one tower cannot read another
+ * site's rates or margins.
  */
-export const ORG_WIDE_ROLES: readonly Role[] = ["OWNER_ADMIN", "ACCOUNTANT"];
+export const ORG_WIDE_ROLES: readonly Role[] = ["OWNER_ADMIN"];
 export const isOrgWide = (role: Role) => ORG_WIDE_ROLES.includes(role);
+
+/** Site engineers work with quantities only — rates and rupee totals are withheld. */
+export const seesPrices = (role: Role) => role !== "SITE_ENGINEER";
 
 /** Plain-language labels for the team screen. */
 export const RoleLabels: Record<Role, string> = {
-  OWNER_ADMIN: "Owner / Admin",
+  OWNER_ADMIN: "Owner",
   PROJECT_MANAGER: "Project Manager",
   SITE_ENGINEER: "Site Engineer",
-  SITE_SUPERVISOR: "Site Supervisor",
-  STORE_KEEPER: "Store Keeper",
-  ESTIMATOR: "Estimator",
-  ACCOUNTANT: "Accountant",
-  SUBCONTRACTOR: "Subcontractor",
-  CLIENT: "Client",
 };
 
 export const CreateMemberSchema = z.object({
@@ -102,6 +93,11 @@ export const UpdateMemberSchema = z.object({
 
 export const AssignProjectsSchema = z.object({
   projectIds: z.array(z.string()).min(1).max(200),
+});
+
+/** Replace a person's site list in one go (the Team screen's checkboxes). */
+export const SetProjectsSchema = z.object({
+  projectIds: z.array(z.string()).max(200),
 });
 
 /* ---------- project schemas ---------- */
@@ -176,6 +172,14 @@ export const LeadSchema = z.object({
   phone: z.string().max(20).optional(),
   source: z.string().max(120).optional(),
   notes: z.string().max(2000).optional(),
+});
+export const LeadStatuses = ["NEW", "CONTACTED", "SITE_VISIT", "NEGOTIATION", "LOST"] as const;
+export const LeadUpdateSchema = z.object({
+  status: z.enum(LeadStatuses).optional(),
+  notes: z.string().max(2000).optional(),
+  name: z.string().min(2).max(200).optional(),
+  phone: z.string().max(20).optional(),
+  source: z.string().max(120).optional(),
 });
 export const LeadConvertSchema = z.object({
   projectName: z.string().min(2).max(200),
@@ -273,7 +277,8 @@ export const StockItemSchema = z.object({
 export const MrnSchema = z.object({
   poId: z.string().min(1),
   siteId: z.string().min(1),
-  lines: z.array(z.object({ stockItemId: z.string(), qty: z.number().positive(), rate: z.number().positive() })).min(1),
+  // rate is optional: a Site Engineer receiving material never sees prices, so the PO rate is used
+  lines: z.array(z.object({ stockItemId: z.string(), qty: z.number().positive(), rate: z.number().positive().optional() })).min(1),
 });
 export const IssueSchema = z.object({
   siteId: z.string().min(1),
@@ -485,3 +490,81 @@ export const DependencySchema = z.object({
   successorId: z.string().min(1),
   lagDays: z.number().int().min(0).max(365).default(0),
 });
+
+
+/* ---------- editing (Phase 5) ---------- */
+
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const ProjectUpdateSchema = z.object({
+  name: z.string().min(2).max(200).optional(),
+  clientName: z.string().max(200).optional(),
+  city: z.string().max(120).optional(),
+  builtAreaSqFt: z.number().positive().optional(),
+  contractValue: z.number().positive().nullable().optional(),
+});
+
+export const TaskUpdateSchema = z.object({
+  title: z.string().min(1).max(200).optional(),
+  durationDays: z.number().int().min(1).max(3650).optional(),
+  plannedStart: date.optional(),
+  requiresPhoto: z.boolean().optional(),
+});
+
+export const DailyLogUpdateSchema = z.object({
+  notes: z.string().min(1).max(5000).optional(),
+  manpowerCount: z.number().int().min(0).nullable().optional(),
+  weather: z.string().max(60).nullable().optional(),
+});
+
+export const PoUpdateSchema = PoCreateSchema.omit({ projectId: true }).partial();
+
+export const ExpenseUpdateSchema = z.object({
+  description: z.string().min(1).max(500).optional(),
+  amount: z.number().positive().optional(),
+  costCode: z.string().max(30).optional(),
+});
+
+export const VendorUpdateSchema = z.object({
+  name: z.string().min(2).max(200).optional(),
+  gstin: z.string().max(15).nullable().optional(),
+  pan: z.string().max(10).nullable().optional(),
+});
+
+export const StockItemUpdateSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  hsn: z.string().max(10).nullable().optional(),
+  minLevel: z.number().nonnegative().nullable().optional(),
+});
+
+/* ---------- attendance (Phase 5) ---------- */
+
+export const WorkerSchema = z.object({
+  name: z.string().min(2).max(120),
+  trade: z.string().min(2).max(60).default("Helper"),
+  contractor: z.string().max(120).optional(),
+  phone: z.string().max(20).optional(),
+  dailyWage: z.number().positive().max(100000).optional(),
+});
+export const WorkerUpdateSchema = WorkerSchema.partial().extend({
+  dailyWage: z.number().positive().max(100000).nullable().optional(),
+  active: z.boolean().optional(),
+});
+
+export const AttendanceStatuses = ["P", "H", "A"] as const;
+export const AttendanceSaveSchema = z.object({
+  date,
+  marks: z.array(z.object({
+    workerId: z.string().min(1),
+    status: z.enum(AttendanceStatuses),
+    overtimeHours: z.number().min(0).max(12).default(0),
+  })).min(1).max(500),
+});
+
+/** Today's date in India, as YYYY-MM-DD — attendance days follow the site's clock, not the server's. */
+export const indiaToday = (now = new Date()) =>
+  now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
+/** Days between two YYYY-MM-DD dates (b − a). */
+export const daysBetween = (a: string, b: string) =>
+  Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);

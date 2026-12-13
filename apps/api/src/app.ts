@@ -9,6 +9,7 @@ import { accountsRouter } from "./routes/accounts.js";
 import { reportsRouter } from "./routes/reports.js";
 import { planningRouter } from "./routes/planning.js";
 import { teamRouter } from "./routes/team.js";
+import { siteRouter } from "./routes/site.js";
 import { errorHandler } from "./middleware/error.js";
 
 export function createApp() {
@@ -65,6 +66,7 @@ export function createApp() {
   app.use("/api/v1", purchaseRouter);
   app.use("/api/v1", accountsRouter);
   app.use("/api/v1", fieldRouter);
+  app.use("/api/v1", siteRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ code: "NOT_FOUND", message: "Route not found" });

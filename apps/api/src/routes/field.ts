@@ -4,6 +4,8 @@ import {
   ClockInSchema,
   ClockOutSchema,
   DailyLogSchema,
+  DailyLogUpdateSchema,
+  seesPrices,
   DocumentCreateSchema,
   InspectionCreateSchema,
   InspectionResultSchema,
@@ -14,9 +16,11 @@ import {
 import { newId, withTenant } from "@erp/db";
 import type pg from "pg";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import { assertEntityAccess, assertProjectAccess, guardProjectParam } from "../lib/access.js";
 
 export const fieldRouter = Router();
 fieldRouter.use(requireAuth);
+fieldRouter.param("projectId", guardProjectParam);
 
 async function assertProject(c: pg.PoolClient, projectId: string) {
   const r = await c.query("SELECT id FROM projects WHERE id = $1", [projectId]);
@@ -71,7 +75,7 @@ async function bindPhoto(
 
 fieldRouter.post(
   "/projects/:projectId/sites",
-  requireRole("OWNER_ADMIN", "PROJECT_MANAGER"),
+  requireRole("OWNER_ADMIN"),
   async (req, res, next) => {
     try {
       const input = SiteSchema.parse(req.body);
@@ -90,6 +94,15 @@ fieldRouter.post(
     } catch (err) { next(err); }
   },
 );
+
+fieldRouter.get("/projects/:projectId/sites", async (req, res, next) => {
+  try {
+    const items = await withTenant(req.auth!.orgId, async (c) =>
+      (await c.query(`SELECT id, name FROM sites WHERE project_id = $1 ORDER BY name`,
+        [req.params.projectId])).rows);
+    res.json({ items });
+  } catch (err) { next(err); }
+});
 
 /* ---------- daily logs (FR-PRJ-03, offline-capable) ---------- */
 
@@ -118,9 +131,11 @@ fieldRouter.get("/projects/:projectId/daily-logs", async (req, res, next) => {
     const { orgId } = req.auth!;
     const items = await withTenant(orgId, async (c) => {
       const r = await c.query(
-        `SELECT id, log_date AS "logDate", notes, manpower_count AS "manpowerCount",
-                weather, author_id AS "authorId", offline_synced AS "offlineSynced"
-           FROM daily_logs WHERE project_id = $1 ORDER BY log_date DESC LIMIT 50`,
+        `SELECT d.id, to_char(d.log_date, 'YYYY-MM-DD') AS "logDate", d.notes,
+                d.manpower_count AS "manpowerCount", d.weather, d.author_id AS "authorId",
+                u.name AS author, d.offline_synced AS "offlineSynced"
+           FROM daily_logs d LEFT JOIN users u ON u.id = d.author_id
+          WHERE d.project_id = $1 ORDER BY d.log_date DESC, d.id DESC LIMIT 50`,
         [req.params.projectId],
       );
       return r.rows;
@@ -212,6 +227,7 @@ fieldRouter.patch("/inspection-items/:id/result", async (req, res, next) => {
     const input = InspectionResultSchema.parse(req.body); // photoDocId required by schema
     const { orgId, userId } = req.auth!;
     const out = await withTenant(orgId, async (c) => {
+      await assertEntityAccess(c, req.auth!, "INSPECTION_ITEM", req.params.id, "Inspection item not found");
       const doc = await c.query(
         "SELECT 1 FROM documents WHERE id = $1 AND entity_type = 'INSPECTION_ITEM' AND entity_id = $2",
         [input.photoDocId, req.params.id],
@@ -257,6 +273,8 @@ fieldRouter.post("/documents", async (req, res, next) => {
     const input = DocumentCreateSchema.parse(req.body);
     const { orgId, userId } = req.auth!;
     const doc = await withTenant(orgId, async (c) => {
+      // a photo can only be attached to something on one of your own sites
+      await assertEntityAccess(c, req.auth!, input.entityType, input.entityId);
       const id = newId();
       const r = await c.query(
         `INSERT INTO documents (id, org_id, uploaded_by_id, entity_type, entity_id, file_name, mime_type, size_bytes, storage_key)
@@ -278,7 +296,7 @@ fieldRouter.post("/sync/batch", async (req, res, next) => {
     const input = SyncBatchSchema.parse(req.body);
     const { orgId, userId } = req.auth!;
     const results = await withTenant(orgId, async (c) => {
-      await assertProject(c, input.projectId);
+      await assertProjectAccess(c, req.auth!, input.projectId);
       const fence = await projectGeofence(c, input.projectId);
       const out: Array<{ clientRef: string; kind: string; status: string }> = [];
       for (const log of input.dailyLogs) {
@@ -305,5 +323,40 @@ fieldRouter.post("/sync/batch", async (req, res, next) => {
       return out;
     });
     res.json({ results });
+  } catch (err) { next(err); }
+});
+
+/** Diary entries are changed by whoever wrote them, or by a manager. */
+async function assertMayChangeLog(c: pg.PoolClient, auth: Parameters<typeof assertEntityAccess>[1], id: string) {
+  await assertEntityAccess(c, auth, "DAILY_LOG", id, "Diary entry not found");
+  const r = await c.query(`SELECT author_id AS a FROM daily_logs WHERE id = $1`, [id]);
+  if (r.rows[0].a !== auth.userId && !seesPrices(auth.role))
+    throw new AppError(403, "FORBIDDEN", "You can change only your own diary entries");
+}
+
+fieldRouter.patch("/daily-logs/:id", async (req, res, next) => {
+  try {
+    const input = DailyLogUpdateSchema.parse(req.body);
+    const out = await withTenant(req.auth!.orgId, async (c) => {
+      await assertMayChangeLog(c, req.auth!, req.params.id);
+      return (await c.query(
+        `UPDATE daily_logs SET notes = COALESCE($2, notes),
+                manpower_count = CASE WHEN $3::boolean THEN $4::int ELSE manpower_count END,
+                weather = CASE WHEN $5::boolean THEN $6 ELSE weather END
+          WHERE id = $1 RETURNING id`,
+        [req.params.id, input.notes ?? null, input.manpowerCount !== undefined, input.manpowerCount ?? null,
+         input.weather !== undefined, input.weather ?? null])).rows[0];
+    });
+    res.json(out);
+  } catch (err) { next(err); }
+});
+
+fieldRouter.delete("/daily-logs/:id", async (req, res, next) => {
+  try {
+    await withTenant(req.auth!.orgId, async (c) => {
+      await assertMayChangeLog(c, req.auth!, req.params.id);
+      await c.query("DELETE FROM daily_logs WHERE id = $1", [req.params.id]);
+    });
+    res.json({ deleted: true });
   } catch (err) { next(err); }
 });

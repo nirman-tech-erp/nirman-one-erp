@@ -1,34 +1,20 @@
 import { Router } from "express";
 import {
-  AppError, AssignProjectsSchema, CreateMemberSchema, RoleLabels,
-  UpdateMemberSchema, isOrgWide, type Role,
+  AppError, AssignProjectsSchema, CreateMemberSchema, RoleLabels, SetProjectsSchema,
+  UpdateMemberSchema, isOrgWide, seesPrices, type Role,
 } from "@erp/shared";
 import { newId, withGlobal, withTenant } from "@erp/db";
 import type pg from "pg";
 import { hashPassword } from "../lib/password.js";
+import { scopeFor } from "../lib/access.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+
+export { scopeFor };
 
 export const teamRouter = Router();
 teamRouter.use(requireAuth);
 
-/**
- * Which projects this person may touch. Owners and accountants get the
- * whole company; everyone else only what they have been put on. Returns
- * null to mean "no restriction".
- */
-export async function scopeFor(
-  c: pg.PoolClient,
-  auth: { userId: string; role: Role },
-): Promise<string[] | null> {
-  if (isOrgWide(auth.role)) return null;
-  const r = await c.query(
-    `SELECT pa.project_id AS id
-       FROM project_access pa JOIN memberships m ON m.id = pa.membership_id
-      WHERE m.user_id = $1 AND m.active`,
-    [auth.userId],
-  );
-  return r.rows.map((x) => x.id as string);
-}
+type Auth = { userId: string; orgId: string; role: Role };
 
 async function membershipOf(c: pg.PoolClient, orgId: string, userId: string) {
   const r = await c.query(
@@ -39,22 +25,79 @@ async function membershipOf(c: pg.PoolClient, orgId: string, userId: string) {
   return r.rows[0] as { id: string; role: Role; active: boolean };
 }
 
+async function audit(c: pg.PoolClient, auth: Auth, action: string, targetUserId: string, meta: unknown) {
+  await c.query(
+    `INSERT INTO audit_logs (id, org_id, user_id, action, entity_type, entity_id, meta)
+     VALUES ($1,$2,$3,$4,'USER',$5,$6)`,
+    [newId(), auth.orgId, auth.userId, action, targetUserId, JSON.stringify(meta)],
+  );
+}
+
+async function assertProjectsExist(c: pg.PoolClient, projectIds: string[]) {
+  for (const projectId of projectIds) {
+    const ok = await c.query("SELECT 1 FROM projects WHERE id = $1", [projectId]);
+    if (!ok.rowCount) throw new AppError(404, "NOT_FOUND", "One of those projects no longer exists");
+  }
+}
+
+/**
+ * Who may change whose sites:
+ *  - the Owner: anyone except another Owner (Owners already see every site)
+ *  - a Project Manager: only Site Engineers, and only on the PM's own sites
+ *  - a Site Engineer: nobody
+ * Returns the projects the caller is allowed to add or remove (null = any).
+ */
+async function assignableProjects(
+  c: pg.PoolClient, auth: Auth, target: { role: Role },
+): Promise<string[] | null> {
+  if (isOrgWide(target.role)) {
+    throw new AppError(409, "CONFLICT", "The Owner already sees every project.");
+  }
+  if (auth.role === "OWNER_ADMIN") return null;
+  if (auth.role === "PROJECT_MANAGER" && target.role === "SITE_ENGINEER") {
+    return (await scopeFor(c, auth)) ?? [];
+  }
+  throw new AppError(403, "FORBIDDEN", "You can only put Site Engineers on your own projects");
+}
+
+async function projectsOf(c: pg.PoolClient, membershipId: string) {
+  const r = await c.query(
+    `SELECT p.id, p.code, p.name
+       FROM project_access pa JOIN projects p ON p.id = pa.project_id
+      WHERE pa.membership_id = $1 ORDER BY p.code`, [membershipId]);
+  return r.rows as Array<{ id: string; code: string; name: string }>;
+}
+
 /* ---------- list the team ---------- */
 
-teamRouter.get("/team", async (req, res, next) => {
+/**
+ * Owner: everyone in the company.
+ * Project Manager: themself plus the people on their projects.
+ * Site Engineer: not available.
+ */
+teamRouter.get("/team", requireRole("OWNER_ADMIN", "PROJECT_MANAGER"), async (req, res, next) => {
   try {
-    const { orgId } = req.auth!;
-    const items = await withTenant(orgId, async (c) => {
+    const auth = req.auth!;
+    const items = await withTenant(auth.orgId, async (c) => {
+      const scope = await scopeFor(c, auth);
       const r = await c.query(
-        `SELECT m.user_id AS "userId", u.name, u.email, m.role, m.active,
-                COUNT(pa.id)::int AS "projectCount"
+        `SELECT m.id AS "membershipId", m.user_id AS "userId", u.name, u.email, m.role, m.active,
+                COALESCE(json_agg(json_build_object('id', p.id, 'code', p.code, 'name', p.name)
+                                  ORDER BY p.code) FILTER (WHERE p.id IS NOT NULL), '[]') AS projects
            FROM memberships m
            JOIN users u ON u.id = m.user_id
            LEFT JOIN project_access pa ON pa.membership_id = m.id
-          GROUP BY m.user_id, u.name, u.email, m.role, m.active
-          ORDER BY u.name`,
+           LEFT JOIN projects p ON p.id = pa.project_id
+          WHERE $1::text[] IS NULL
+             OR m.user_id = $2
+             OR (m.active  -- switched-off logins are the Owner's business only
+                 AND EXISTS (SELECT 1 FROM project_access x
+                              WHERE x.membership_id = m.id AND x.project_id = ANY($1)))
+          GROUP BY m.id, u.name, u.email
+          ORDER BY CASE m.role WHEN 'OWNER_ADMIN' THEN 0 WHEN 'PROJECT_MANAGER' THEN 1 ELSE 2 END, u.name`,
+        [scope, auth.userId],
       );
-      return r.rows.map((x) => ({
+      return r.rows.map(({ membershipId: _m, ...x }) => ({
         ...x,
         roleLabel: RoleLabels[x.role as Role] ?? x.role,
         seesAllProjects: isOrgWide(x.role as Role),
@@ -64,13 +107,14 @@ teamRouter.get("/team", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-/* ---------- add someone ---------- */
+/* ---------- add someone (Owner only) ---------- */
 
 teamRouter.post("/team", requireRole("OWNER_ADMIN"), async (req, res, next) => {
   try {
     const input = CreateMemberSchema.parse(req.body);
-    const { orgId } = req.auth!;
+    const auth = req.auth!;
     const pwHash = await hashPassword(input.password);
+    const projectIds = isOrgWide(input.role) ? [] : input.projectIds;
 
     const created = await withGlobal(async (c) => {
       const existing = await c.query("SELECT id FROM users WHERE email = $1", [input.email]);
@@ -86,52 +130,47 @@ teamRouter.post("/team", requireRole("OWNER_ADMIN"), async (req, res, next) => {
       return { userId, reused: false };
     });
 
-    await withTenant(orgId, async (c) => {
+    await withTenant(auth.orgId, async (c) => {
       const dup = await c.query(
-        "SELECT 1 FROM memberships WHERE org_id = $1 AND user_id = $2", [orgId, created.userId]);
+        "SELECT 1 FROM memberships WHERE org_id = $1 AND user_id = $2", [auth.orgId, created.userId]);
       if (dup.rowCount) throw new AppError(409, "CONFLICT", "That email is already on your team");
 
+      await assertProjectsExist(c, projectIds);
       const membershipId = newId();
       await c.query(
         "INSERT INTO memberships (id, org_id, user_id, role) VALUES ($1,$2,$3,$4)",
-        [membershipId, orgId, created.userId, input.role],
+        [membershipId, auth.orgId, created.userId, input.role],
       );
-      for (const projectId of input.projectIds) {
-        const ok = await c.query("SELECT 1 FROM projects WHERE id = $1", [projectId]);
-        if (!ok.rowCount) throw new AppError(404, "NOT_FOUND", `Project ${projectId} not found`);
+      for (const projectId of projectIds) {
         await c.query(
           `INSERT INTO project_access (id, org_id, membership_id, project_id)
            VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-          [newId(), orgId, membershipId, projectId],
+          [newId(), auth.orgId, membershipId, projectId],
         );
       }
-      await c.query(
-        `INSERT INTO audit_logs (id, org_id, user_id, action, entity_type, entity_id, meta)
-         VALUES ($1,$2,$3,'team.member_added','USER',$4,$5)`,
-        [newId(), orgId, req.auth!.userId, created.userId,
-         JSON.stringify({ role: input.role, projects: input.projectIds.length })],
-      );
+      await audit(c, auth, "team.member_added", created.userId,
+        { role: input.role, projects: projectIds.length });
     });
 
     res.status(201).json({
       userId: created.userId,
       role: input.role,
       roleLabel: RoleLabels[input.role],
-      projectsAssigned: input.projectIds.length,
+      projectsAssigned: projectIds.length,
       seesAllProjects: isOrgWide(input.role),
       existingLoginReused: created.reused,
     });
   } catch (err) { next(err); }
 });
 
-/* ---------- change role / deactivate ---------- */
+/* ---------- change role / deactivate (Owner only) ---------- */
 
 teamRouter.patch("/team/:userId", requireRole("OWNER_ADMIN"), async (req, res, next) => {
   try {
     const input = UpdateMemberSchema.parse(req.body);
-    const { orgId, userId: actorId } = req.auth!;
-    const out = await withTenant(orgId, async (c) => {
-      const m = await membershipOf(c, orgId, req.params.userId);
+    const auth = req.auth!;
+    const out = await withTenant(auth.orgId, async (c) => {
+      const m = await membershipOf(c, auth.orgId, req.params.userId);
 
       // never let the last owner remove their own access
       if (m.role === "OWNER_ADMIN" && (input.role && input.role !== "OWNER_ADMIN" || input.active === false)) {
@@ -147,11 +186,11 @@ teamRouter.patch("/team/:userId", requireRole("OWNER_ADMIN"), async (req, res, n
           WHERE id = $1 RETURNING role, active`,
         [m.id, input.role ?? null, input.active ?? null],
       );
-      await c.query(
-        `INSERT INTO audit_logs (id, org_id, user_id, action, entity_type, entity_id, meta)
-         VALUES ($1,$2,$3,'team.member_updated','USER',$4,$5)`,
-        [newId(), orgId, actorId, req.params.userId, JSON.stringify(input)],
-      );
+      // an Owner sees everything, so a promotion clears the now-meaningless site list
+      if (r.rows[0].role === "OWNER_ADMIN") {
+        await c.query("DELETE FROM project_access WHERE membership_id = $1", [m.id]);
+      }
+      await audit(c, auth, "team.member_updated", req.params.userId, input);
       const row = r.rows[0];
       return { ...row, roleLabel: RoleLabels[row.role as Role], seesAllProjects: isOrgWide(row.role) };
     });
@@ -161,24 +200,64 @@ teamRouter.patch("/team/:userId", requireRole("OWNER_ADMIN"), async (req, res, n
 
 /* ---------- project assignment: one person, many sites ---------- */
 
-teamRouter.get("/team/:userId/projects", async (req, res, next) => {
-  try {
-    const { orgId } = req.auth!;
-    const out = await withTenant(orgId, async (c) => {
-      const m = await membershipOf(c, orgId, req.params.userId);
-      if (isOrgWide(m.role)) {
-        const all = await c.query(`SELECT id, code, name FROM projects ORDER BY code`);
-        return { seesAllProjects: true, items: all.rows };
-      }
-      const r = await c.query(
-        `SELECT p.id, p.code, p.name
-           FROM project_access pa JOIN projects p ON p.id = pa.project_id
-          WHERE pa.membership_id = $1 ORDER BY p.code`, [m.id]);
-      return { seesAllProjects: false, items: r.rows };
-    });
-    res.json(out);
-  } catch (err) { next(err); }
-});
+teamRouter.get(
+  "/team/:userId/projects",
+  requireRole("OWNER_ADMIN", "PROJECT_MANAGER"),
+  async (req, res, next) => {
+    try {
+      const auth = req.auth!;
+      const out = await withTenant(auth.orgId, async (c) => {
+        const m = await membershipOf(c, auth.orgId, req.params.userId);
+        if (isOrgWide(m.role)) {
+          const all = await c.query(`SELECT id, code, name FROM projects ORDER BY code`);
+          return { seesAllProjects: true, items: all.rows };
+        }
+        return { seesAllProjects: false, items: await projectsOf(c, m.id) };
+      });
+      res.json(out);
+    } catch (err) { next(err); }
+  },
+);
+
+/** Replace a person's whole site list — what the Team screen's checkboxes send. */
+teamRouter.put(
+  "/team/:userId/projects",
+  requireRole("OWNER_ADMIN", "PROJECT_MANAGER"),
+  async (req, res, next) => {
+    try {
+      const input = SetProjectsSchema.parse(req.body);
+      const auth = req.auth!;
+      const out = await withTenant(auth.orgId, async (c) => {
+        const m = await membershipOf(c, auth.orgId, req.params.userId);
+        const allowed = await assignableProjects(c, auth, m);
+        const wanted = [...new Set(input.projectIds)];
+        await assertProjectsExist(c, wanted);
+        if (allowed && wanted.some((p) => !allowed.includes(p))) {
+          throw new AppError(403, "FORBIDDEN", "You can only assign your own projects");
+        }
+        const current = (await projectsOf(c, m.id)).map((p) => p.id);
+        // a PM only touches their own projects; assignments elsewhere stay as they are
+        const removable = current.filter((p) => !wanted.includes(p) && (!allowed || allowed.includes(p)));
+        const added = wanted.filter((p) => !current.includes(p));
+        for (const projectId of removable) {
+          await c.query("DELETE FROM project_access WHERE membership_id = $1 AND project_id = $2",
+            [m.id, projectId]);
+        }
+        for (const projectId of added) {
+          await c.query(
+            `INSERT INTO project_access (id, org_id, membership_id, project_id)
+             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+            [newId(), auth.orgId, m.id, projectId],
+          );
+        }
+        await audit(c, auth, "team.projects_set", req.params.userId,
+          { added: added.length, removed: removable.length });
+        return { items: await projectsOf(c, m.id) };
+      });
+      res.json(out);
+    } catch (err) { next(err); }
+  },
+);
 
 teamRouter.post(
   "/team/:userId/projects",
@@ -186,20 +265,20 @@ teamRouter.post(
   async (req, res, next) => {
     try {
       const input = AssignProjectsSchema.parse(req.body);
-      const { orgId } = req.auth!;
-      const out = await withTenant(orgId, async (c) => {
-        const m = await membershipOf(c, orgId, req.params.userId);
-        if (isOrgWide(m.role)) {
-          return { assigned: 0, note: `${RoleLabels[m.role]} already sees every project.` };
+      const auth = req.auth!;
+      const out = await withTenant(auth.orgId, async (c) => {
+        const m = await membershipOf(c, auth.orgId, req.params.userId);
+        const allowed = await assignableProjects(c, auth, m);
+        await assertProjectsExist(c, input.projectIds);
+        if (allowed && input.projectIds.some((p) => !allowed.includes(p))) {
+          throw new AppError(403, "FORBIDDEN", "You can only assign your own projects");
         }
         let assigned = 0;
         for (const projectId of input.projectIds) {
-          const ok = await c.query("SELECT 1 FROM projects WHERE id = $1", [projectId]);
-          if (!ok.rowCount) throw new AppError(404, "NOT_FOUND", `Project ${projectId} not found`);
           const r = await c.query(
             `INSERT INTO project_access (id, org_id, membership_id, project_id)
              VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id`,
-            [newId(), orgId, m.id, projectId],
+            [newId(), auth.orgId, m.id, projectId],
           );
           assigned += r.rowCount ?? 0;
         }
@@ -215,9 +294,13 @@ teamRouter.delete(
   requireRole("OWNER_ADMIN", "PROJECT_MANAGER"),
   async (req, res, next) => {
     try {
-      const { orgId } = req.auth!;
-      const out = await withTenant(orgId, async (c) => {
-        const m = await membershipOf(c, orgId, req.params.userId);
+      const auth = req.auth!;
+      const out = await withTenant(auth.orgId, async (c) => {
+        const m = await membershipOf(c, auth.orgId, req.params.userId);
+        const allowed = await assignableProjects(c, auth, m);
+        if (allowed && !allowed.includes(req.params.projectId)) {
+          throw new AppError(403, "FORBIDDEN", "You can only change your own projects");
+        }
         const r = await c.query(
           "DELETE FROM project_access WHERE membership_id = $1 AND project_id = $2",
           [m.id, req.params.projectId]);
@@ -228,22 +311,30 @@ teamRouter.delete(
   },
 );
 
-/** What the signed-in person can see and do — drives the UI. */
+/** What the signed-in person can see and do — drives the web app's menus. */
 teamRouter.get("/me", async (req, res, next) => {
   try {
-    const { orgId, userId, role } = req.auth!;
-    const out = await withTenant(orgId, async (c) => {
+    const auth = req.auth!;
+    const out = await withTenant(auth.orgId, async (c) => {
       const u = await withGlobal(async (g) => {
-        const r = await g.query("SELECT name, email FROM users WHERE id = $1", [userId]);
+        const r = await g.query("SELECT name, email FROM users WHERE id = $1", [auth.userId]);
         return r.rows[0];
       });
-      const scope = await scopeFor(c, { userId, role });
+      const org = await c.query("SELECT name FROM organizations WHERE id = $1", [auth.orgId]);
+      const scope = await scopeFor(c, auth);
+      const projects = await c.query(
+        `SELECT id, code, name, city FROM projects
+          WHERE $1::text[] IS NULL OR id = ANY($1) ORDER BY code`, [scope]);
       return {
-        userId, name: u?.name, email: u?.email,
-        role, roleLabel: RoleLabels[role] ?? role,
+        userId: auth.userId, name: u?.name, email: u?.email,
+        companyName: org.rows[0]?.name ?? null,
+        role: auth.role, roleLabel: RoleLabels[auth.role] ?? auth.role,
         seesAllProjects: scope === null,
+        seesPrices: seesPrices(auth.role),
         projectIds: scope,
-        canAddPeople: role === "OWNER_ADMIN",
+        projects: projects.rows,
+        canAddPeople: auth.role === "OWNER_ADMIN",
+        canManageTeam: auth.role === "OWNER_ADMIN" || auth.role === "PROJECT_MANAGER",
       };
     });
     res.json(out);

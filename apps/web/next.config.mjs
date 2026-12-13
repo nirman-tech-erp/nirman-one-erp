@@ -2,6 +2,8 @@
 export default {
   reactStrictMode: true,
   eslint: { ignoreDuringBuilds: true },
+  // hide the Next.js developer badge so the app looks finished in demos
+  devIndicators: false,
 
   /**
    * Proxy the API through this server so the browser only ever talks to

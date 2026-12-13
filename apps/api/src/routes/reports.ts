@@ -1,11 +1,12 @@
 import { Router } from "express";
 import { withTenant } from "@erp/db";
 import type pg from "pg";
-import { requireAuth } from "../middleware/auth.js";
-import { scopeFor } from "./team.js";
+import { requireAuth, requireRole } from "../middleware/auth.js";
+import { scopeFor } from "../lib/access.js";
 
 export const reportsRouter = Router();
-reportsRouter.use(requireAuth);
+// money roll-ups: Owner (every site) and Project Managers (their own sites)
+reportsRouter.use(requireAuth, requireRole("OWNER_ADMIN", "PROJECT_MANAGER"));
 
 /** Scope comes from the shared rule in team.ts: org-wide roles see all. */
 /**

@@ -2,18 +2,23 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, setToken, type ApiError } from "@/lib/api";
-
+import { HOME, type Role } from "@/lib/me";
 interface AuthResponse {
   accessToken: string;
   orgId: string;
   role: string;
 }
 
+// Local development only: the sign-in form starts filled in with the demo Owner
+// (the account `npm run seed:demo` creates). Production builds get an empty form.
+const LOCAL = process.env.NODE_ENV === "development";
+const LOCAL_LOGIN = { email: "rr@mannar.com", password: "Demo@2026!" };
+
 export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [email, setEmail] = useState(LOCAL ? LOCAL_LOGIN.email : "");
+  const [password, setPassword] = useState(LOCAL ? LOCAL_LOGIN.password : "");
   const [name, setName] = useState("");
   const [orgName, setOrgName] = useState("");
   const [orgs, setOrgs] = useState<Array<{ orgId: string; orgName: string }>>([]);
@@ -31,13 +36,13 @@ export default function LoginPage() {
       const path = mode === "login" ? "/auth/login" : "/auth/register-org";
       const res = await api<AuthResponse>(path, { method: "POST", body: JSON.stringify(body) });
       setToken(res.accessToken);
-      router.push("/projects");
+      router.push(HOME[res.role as Role] ?? "/projects");
     } catch (e) {
       const err = e as ApiError;
       if (err.code === "ORG_SELECTION_REQUIRED") {
         const d = err.details as { orgs?: Array<{ orgId: string; orgName: string }> } | undefined;
         setOrgs(d?.orgs ?? []);
-        setError("You belong to several organizations — choose one.");
+        setError("You belong to more than one company — choose one.");
       } else {
         setError(err.message || "Something went wrong");
       }
@@ -79,9 +84,13 @@ export default function LoginPage() {
               </>
             )}
             <input className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm" placeholder="Email" type="email"
+              autoComplete={LOCAL ? "off" : "username"}
               value={email} onChange={(e) => setEmail(e.target.value)} />
-            <input className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm" placeholder="Password (10+ characters)" type="password"
-              value={password} onChange={(e) => setPassword(e.target.value)} />
+            <input className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+              placeholder={mode === "register" ? "Password (at least 10 characters)" : "Password"} type="password"
+              autoComplete={LOCAL || mode === "register" ? "new-password" : "current-password"}
+              value={password} onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") submit(); }} />
             {error && <p className="text-sm text-red-600">{error}</p>}
             {orgs.length > 0 && (
               <div className="space-y-2">
@@ -99,9 +108,6 @@ export default function LoginPage() {
             </button>
           </div>
         </div>
-        <p className="text-xs text-stone-400 mt-4">
-          API: set NEXT_PUBLIC_API_URL if not on localhost:4000.
-        </p>
       </div>
     </main>
   );

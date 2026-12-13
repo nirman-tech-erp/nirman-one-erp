@@ -94,22 +94,15 @@ d("team, roles and project assignment", () => {
     expect(me.canAddPeople).toBe(false);
   });
 
-  it("an accountant sees every project without being assigned to any", async () => {
-    const email = `acc-${Date.now()}@t.in`;
-    await api("/team", {
+  it("only the three roles can be given — old roles are refused", async () => {
+    const res = await api("/team", {
       method: "POST",
       body: JSON.stringify({
-        name: "Meera Joshi", email, password: "accounts pass",
+        name: "Meera Joshi", email: `acc-${Date.now()}@t.in`, password: "accounts pass",
         role: "ACCOUNTANT", projectIds: [],
       }),
     });
-    const login = await (await api("/auth/login", {
-      method: "POST", body: JSON.stringify({ email, password: "accounts pass" }),
-    }, "")).json();
-    const list = await (await api("/projects", {}, login.accessToken)).json();
-    expect(list.items.length).toBeGreaterThanOrEqual(2);
-    const me = await (await api("/me", {}, login.accessToken)).json();
-    expect(me.seesAllProjects).toBe(true);
+    expect(res.status).toBe(400);
   });
 
   it("one person can be put on several sites", async () => {
@@ -138,7 +131,7 @@ d("team, roles and project assignment", () => {
       method: "POST",
       body: JSON.stringify({
         name: "Anil More", email, password: "supervisor pw",
-        role: "SITE_SUPERVISOR", projectIds: [towerB],
+        role: "SITE_ENGINEER", projectIds: [towerB],
       }),
     });
     const login = await (await api("/auth/login", {
@@ -158,7 +151,7 @@ d("team, roles and project assignment", () => {
     const team = await (await api("/team")).json();
     const owner = team.items.find((m: { role: string }) => m.role === "OWNER_ADMIN");
     const res = await api(`/team/${owner.userId}`, {
-      method: "PATCH", body: JSON.stringify({ role: "SITE_SUPERVISOR" }),
+      method: "PATCH", body: JSON.stringify({ role: "SITE_ENGINEER" }),
     });
     expect(res.status).toBe(409);
     expect((await res.json()).message).toContain("only owner");

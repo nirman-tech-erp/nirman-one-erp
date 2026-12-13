@@ -2,12 +2,14 @@ import { Router } from "express";
 import {
   AppError,
   CreateProjectSchema,
+  ProjectUpdateSchema,
   CursorQuerySchema,
   formatRef,
+  seesPrices,
 } from "@erp/shared";
 import { newId, nextRef, withTenant } from "@erp/db";
 import { requireAuth, requireRole } from "../middleware/auth.js";
-import { scopeFor } from "./team.js";
+import { scopeFor } from "../lib/access.js";
 
 export const projectsRouter = Router();
 projectsRouter.use(requireAuth);
@@ -30,7 +32,8 @@ projectsRouter.get("/", async (req, res, next) => {
           LIMIT $2`,
         [cursor ?? null, limit + 1, scope],
       );
-      return r.rows;
+      // site engineers never see contract values
+      return seesPrices(req.auth!.role) ? r.rows : r.rows.map(({ contractValue: _cv, ...p }) => p);
     });
     const hasMore = rows.length > limit;
     const items = hasMore ? rows.slice(0, limit) : rows;
@@ -40,10 +43,10 @@ projectsRouter.get("/", async (req, res, next) => {
   }
 });
 
-/** POST / — Owner/Admin and PM only. Auto code PRJ-YYYY-NNNN when omitted. */
+/** POST / — Owner only. Auto code PRJ-YYYY-NNNN when omitted. */
 projectsRouter.post(
   "/",
-  requireRole("OWNER_ADMIN", "PROJECT_MANAGER"),
+  requireRole("OWNER_ADMIN"),
   async (req, res, next) => {
     try {
       const input = CreateProjectSchema.parse(req.body);
@@ -73,6 +76,9 @@ projectsRouter.post(
             input.contractValue ?? null,
           ],
         );
+        await c.query(
+          `INSERT INTO sites (id, org_id, name, project_id) VALUES ($1,$2,'Main store',$3)`,
+          [newId(), orgId, r.rows[0].id]);
         return r.rows[0];
       });
       res.status(201).json(project);
@@ -99,6 +105,7 @@ projectsRouter.get("/:id", async (req, res, next) => {
       return r.rows[0];
     });
     if (!row) throw new AppError(404, "NOT_FOUND", "Project not found");
+    if (!seesPrices(req.auth!.role)) delete row.contractValue;
     res.json(row);
   } catch (err) {
     next(err);
@@ -110,7 +117,7 @@ projectsRouter.get("/:id", async (req, res, next) => {
  * accounts / expense sums join in as Phases 4–5 land their tables;
  * shape is stable from day one so the UI can bind now.
  */
-projectsRouter.get("/:id/rollup", async (req, res, next) => {
+projectsRouter.get("/:id/rollup", requireRole("OWNER_ADMIN", "PROJECT_MANAGER"), async (req, res, next) => {
   try {
     const { orgId, userId, role } = req.auth!;
     const out = await withTenant(orgId, async (c) => {
@@ -180,4 +187,23 @@ projectsRouter.get("/:id/rollup", async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+/** PATCH /:id — Owner corrects a project's details. */
+projectsRouter.patch("/:id", requireRole("OWNER_ADMIN"), async (req, res, next) => {
+  try {
+    const input = ProjectUpdateSchema.parse(req.body);
+    const out = await withTenant(req.auth!.orgId, async (c) => {
+      const r = await c.query(
+        `UPDATE projects SET name = COALESCE($2, name), client_name = COALESCE($3, client_name),
+                city = COALESCE($4, city), built_area_sqft = COALESCE($5, built_area_sqft),
+                contract_value = CASE WHEN $6::boolean THEN $7::numeric ELSE contract_value END
+          WHERE id = $1 RETURNING id, name`,
+        [req.params.id, input.name ?? null, input.clientName ?? null, input.city ?? null,
+         input.builtAreaSqFt ?? null, input.contractValue !== undefined, input.contractValue ?? null]);
+      if (!r.rowCount) throw new AppError(404, "NOT_FOUND", "Project not found");
+      return r.rows[0];
+    });
+    res.json(out);
+  } catch (err) { next(err); }
 });

@@ -27,7 +27,7 @@ export function Code({ children }: { children: React.ReactNode }) {
 
 /** The signature element: purchase cost per square foot on a survey-tag amber chip. */
 export function SqftTag({ value, size = "sm" }: { value: number | null; size?: "sm" | "lg" }) {
-  if (value == null) return <span className="text-stone-400 text-sm">—</span>;
+  if (!value) return <span className="text-stone-400 text-sm">—</span>; // no purchases yet
   return (
     <span
       className={`inline-flex items-baseline gap-1 bg-amber-400 text-stone-900 font-mono tabular-nums rounded ${
@@ -40,9 +40,17 @@ export function SqftTag({ value, size = "sm" }: { value: number | null; size?: "
   );
 }
 
+/** "IN_TRANSIT" → "In transit", "RA_BILL" → "RA bill" */
+export function statusLabel(s: string): string {
+  const words = s.toLowerCase().split("_");
+  return words
+    .map((w, i) => (w === "ra" || w === "po" || w === "gst" ? w.toUpperCase() : i === 0 ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
+
 export function statusTone(s: string): "ok" | "warn" | "bad" | "mute" {
   if (["APPROVED", "RECEIVED", "PAID", "PASS", "ACTIVE"].includes(s)) return "ok";
-  if (["PENDING", "SUBMITTED", "IN_TRANSIT", "CERTIFIED"].includes(s)) return "warn";
+  if (["PENDING", "SUBMITTED", "IN_TRANSIT", "CERTIFIED", "PARTLY_PAID"].includes(s)) return "warn";
   if (["REJECTED", "REVERSED", "FAIL", "CANCELLED"].includes(s)) return "bad";
   return "mute";
 }

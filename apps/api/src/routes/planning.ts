@@ -1,14 +1,16 @@
 import { Router } from "express";
 import {
-  AppError, DependencySchema, ScheduleError, TaskProgressSchema, TaskUpsertSchema,
+  AppError, DependencySchema, ScheduleError, TaskProgressSchema, TaskUpdateSchema, TaskUpsertSchema,
   addDays, computeSchedule, fromDay, rollupProgress, slipDays, toDay,
 } from "@erp/shared";
 import { newId, withTenant } from "@erp/db";
 import type pg from "pg";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import { assertEntityAccess, guardProjectParam } from "../lib/access.js";
 
 export const planningRouter = Router();
 planningRouter.use(requireAuth);
+planningRouter.param("projectId", guardProjectParam);
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -48,7 +50,7 @@ async function loadPlan(c: pg.PoolClient, projectId: string) {
 
 planningRouter.post(
   "/projects/:projectId/tasks",
-  requireRole("OWNER_ADMIN", "PROJECT_MANAGER", "SITE_SUPERVISOR"),
+  requireRole("OWNER_ADMIN", "PROJECT_MANAGER"),
   async (req, res, next) => {
     try {
       const input = TaskUpsertSchema.parse(req.body);
@@ -108,6 +110,7 @@ planningRouter.patch("/tasks/:id/progress", async (req, res, next) => {
     const input = TaskProgressSchema.parse(req.body);
     const { orgId } = req.auth!;
     const out = await withTenant(orgId, async (c) => {
+      await assertEntityAccess(c, req.auth!, "TASK", req.params.id, "Task not found");
       const status = input.progressPct >= 100 ? "DONE" : input.progressPct > 0 ? "IN_PROGRESS" : "TODO";
 
       const t = await c.query(
@@ -344,5 +347,33 @@ planningRouter.get("/projects/:projectId/material-forecast", async (req, res, ne
       return { projectId: plan.project.id, window: { from, to, weeks }, items };
     });
     res.json(out);
+  } catch (err) { next(err); }
+});
+
+/** PATCH /tasks/:id — managers change a task's name, length or start. */
+planningRouter.patch("/tasks/:id", requireRole("OWNER_ADMIN", "PROJECT_MANAGER"), async (req, res, next) => {
+  try {
+    const input = TaskUpdateSchema.parse(req.body);
+    const out = await withTenant(req.auth!.orgId, async (c) => {
+      await assertEntityAccess(c, req.auth!, "TASK", req.params.id, "Task not found");
+      return (await c.query(
+        `UPDATE tasks SET title = COALESCE($2, title), duration_days = COALESCE($3, duration_days),
+                planned_start = COALESCE($4::date, planned_start), requires_photo = COALESCE($5, requires_photo)
+          WHERE id = $1 RETURNING id, title`,
+        [req.params.id, input.title ?? null, input.durationDays ?? null,
+         input.plannedStart ?? null, input.requiresPhoto ?? null])).rows[0];
+    });
+    res.json(out);
+  } catch (err) { next(err); }
+});
+
+/** DELETE /tasks/:id — managers remove a task; its links to other tasks go with it. */
+planningRouter.delete("/tasks/:id", requireRole("OWNER_ADMIN", "PROJECT_MANAGER"), async (req, res, next) => {
+  try {
+    await withTenant(req.auth!.orgId, async (c) => {
+      await assertEntityAccess(c, req.auth!, "TASK", req.params.id, "Task not found");
+      await c.query("DELETE FROM tasks WHERE id = $1", [req.params.id]);
+    });
+    res.json({ deleted: true });
   } catch (err) { next(err); }
 });

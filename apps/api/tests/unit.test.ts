@@ -25,7 +25,7 @@ describe("access tokens", () => {
   });
 
   it("rejects tampered tokens", async () => {
-    const t = await signAccessToken({ sub: "u1", orgId: "o1", role: "ACCOUNTANT" });
+    const t = await signAccessToken({ sub: "u1", orgId: "o1", role: "SITE_ENGINEER" });
     await expect(verifyAccessToken(t.slice(0, -3) + "abc")).rejects.toThrow();
   });
 });

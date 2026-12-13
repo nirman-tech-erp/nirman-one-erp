@@ -1,16 +1,19 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, Camera, Clock } from "lucide-react";
 import { api, inr } from "@/lib/api";
 import { Card, Code, Tag } from "@/lib/ui";
+import { isEngineer, useMe } from "@/lib/me";
+import { AddButton, Field, FormPanel, Select, SmallButton, inputCls, num, today } from "@/lib/form";
+import { Photo, PhotoButton, uploadPhoto } from "@/lib/photo";
 
 /* ---------------- types ---------------- */
 
 interface SchedTask {
   id: string; title: string; plannedStart: string; plannedEnd: string;
-  baselineEnd: string | null; progressPct: number; floatDays: number;
+  baselineEnd: string | null; progressPct: number; floatDays: number; durationDays: number;
   critical: boolean; slipDays: number | null; assignee: string | null;
   requiresPhoto: boolean; completionPhotoDocId: string | null;
 }
@@ -265,28 +268,215 @@ function Materials({ f }: { f: Forecast }) {
   );
 }
 
+/* ---------------- task list: progress updates and new tasks ---------------- */
+
+function TaskRow({ t, canPlan, onChanged }: { t: SchedTask; canPlan: boolean; onChanged: () => void }) {
+  const [mode, setMode] = useState<"" | "progress" | "edit">("");
+  const [pct, setPct] = useState(String(Math.round(t.progressPct)));
+  const [photoId, setPhotoId] = useState("");
+  const [title, setTitle] = useState(t.title);
+  const [days, setDays] = useState(String(t.durationDays));
+  const [start, setStart] = useState(t.plannedStart);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const needsPhoto = t.requiresPhoto && !t.completionPhotoDocId;
+
+  async function run(fn: () => Promise<unknown>) {
+    setError("");
+    setBusy(true);
+    try {
+      await fn();
+      setMode("");
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const save = (value: number) => {
+    if (value >= 100 && needsPhoto && !photoId) return setError("Add a photo of the finished work first.");
+    return run(() => api(`/tasks/${t.id}/progress`, {
+      method: "PATCH",
+      body: JSON.stringify({ progressPct: value, ...(photoId ? { completionPhotoDocId: photoId } : {}) }),
+    }));
+  };
+
+  async function pickPhoto(f: File) {
+    setError("");
+    setBusy(true);
+    try { setPhotoId(await uploadPhoto("TASK", t.id, f)); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <Card className="p-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex items-center gap-3">
+          {t.completionPhotoDocId && <Photo docId={t.completionPhotoDocId} size={44} />}
+          <div className="min-w-0">
+            <div className="text-sm font-medium truncate">
+              {t.title}{t.critical && <span className="ml-2"><Tag tone="warn">critical</Tag></span>}
+              {needsPhoto && <span className="ml-2"><Tag tone="mute">photo needed</Tag></span>}
+            </div>
+            <div className="text-xs text-stone-500">{fmt(t.plannedStart)} → {fmt(t.plannedEnd)} · {t.durationDays} days{t.assignee ? ` · ${t.assignee}` : ""}</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="w-20">
+            <div className="h-1.5 bg-stone-100 rounded">
+              <div className="h-1.5 bg-emerald-600 rounded" style={{ width: `${Math.min(100, t.progressPct)}%` }} />
+            </div>
+            <div className="text-[11px] text-stone-500 text-right mt-0.5 font-mono">{Math.round(t.progressPct)}%</div>
+          </div>
+          {!mode && <SmallButton onClick={() => setMode("progress")}>Update</SmallButton>}
+          {!mode && canPlan && <SmallButton onClick={() => setMode("edit")}>Edit</SmallButton>}
+        </div>
+      </div>
+
+      {mode === "progress" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {[25, 50, 75, 100].map((v) => (
+            <SmallButton key={v} disabled={busy} onClick={() => save(v)}>{v === 100 ? "Done" : `${v}%`}</SmallButton>
+          ))}
+          <input className={`${inputCls} !w-20`} value={pct} onChange={(e) => setPct(e.target.value)} inputMode="numeric" />
+          <SmallButton primary disabled={busy} onClick={() => {
+            const v = num(pct);
+            if (v == null || v < 0 || v > 100) return setError("Enter a number from 0 to 100.");
+            save(v);
+          }}>Save</SmallButton>
+          <PhotoButton busy={busy} label={photoId ? "Photo added ✓ — change" : needsPhoto ? "Photo of finished work" : "Add photo"} onPick={pickPhoto} />
+          {photoId && <Photo docId={photoId} size={40} />}
+          <button onClick={() => setMode("")} className="text-sm text-stone-500 px-2">Cancel</button>
+        </div>
+      )}
+
+      {mode === "edit" && (
+        <div className="mt-3 grid sm:grid-cols-4 gap-2 items-end">
+          <Field label="Work" wide><input className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+          <Field label="Days"><input className={inputCls} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} /></Field>
+          <Field label="Starts"><input className={inputCls} type="date" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
+          <div className="sm:col-span-4 flex flex-wrap gap-2">
+            <SmallButton primary disabled={busy} onClick={() => {
+              const d = num(days);
+              if (title.trim().length < 2) return setError("Enter what the work is.");
+              if (!d || d < 1) return setError("Enter how many days it takes.");
+              run(() => api(`/tasks/${t.id}`, {
+                method: "PATCH", body: JSON.stringify({ title: title.trim(), durationDays: Math.round(d), plannedStart: start }),
+              }));
+            }}>Save</SmallButton>
+            <SmallButton disabled={busy} onClick={() => {
+              if (!confirm(`Delete "${t.title}"? Tasks that waited for it will no longer be linked to it.`)) return;
+              run(() => api(`/tasks/${t.id}`, { method: "DELETE" }));
+            }}>Delete task</SmallButton>
+            <button onClick={() => setMode("")} className="text-sm text-stone-500 px-2">Cancel</button>
+          </div>
+        </div>
+      )}
+      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+    </Card>
+  );
+}
+
+function AddTask({ projectId, tasks, onDone, onCancel }: {
+  projectId: string; tasks: SchedTask[]; onDone: () => void; onCancel: () => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [days, setDays] = useState("7");
+  const [start, setStart] = useState(today());
+  const [after, setAfter] = useState("");
+  const [photo, setPhoto] = useState(false);
+  return (
+    <FormPanel title="Add a task" saveLabel="Add task" onCancel={onCancel} onDone={onDone}
+      note="If you pick a task it must wait for, the start date moves automatically when that task slips."
+      onSave={async () => {
+        if (title.trim().length < 2) return "Enter what the work is.";
+        const d = num(days);
+        if (!d || d < 1) return "Enter how many days it takes.";
+        const t = await api<{ id: string }>(`/projects/${projectId}/tasks`, {
+          method: "POST",
+          body: JSON.stringify({ title: title.trim(), durationDays: Math.round(d), plannedStart: start, requiresPhoto: photo }),
+        });
+        if (after) {
+          await api(`/projects/${projectId}/dependencies`, {
+            method: "POST", body: JSON.stringify({ predecessorId: after, successorId: t.id }),
+          });
+        }
+      }}>
+      <Field label="Work" wide><input className={inputCls} placeholder="e.g. Second floor slab casting" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+      <Field label="Takes (days)"><input className={inputCls} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} /></Field>
+      <Field label="Starts on"><input className={inputCls} type="date" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
+      <Field label="Can start only after" hint="Optional">
+        <Select value={after} onChange={setAfter} placeholder="No earlier task"
+          options={tasks.map((t) => ({ value: t.id, label: t.title }))} />
+      </Field>
+      <Field label="Proof">
+        <label className="flex items-center gap-2 text-sm py-2">
+          <input type="checkbox" className="accent-amber-500" checked={photo} onChange={(e) => setPhoto(e.target.checked)} />
+          Needs a photo when finished
+        </label>
+      </Field>
+    </FormPanel>
+  );
+}
+
+function TaskList({ projectId, s, canPlan, onChanged }: {
+  projectId: string; s: Schedule; canPlan: boolean; onChanged: () => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [msg, setMsg] = useState("");
+  return (
+    <div>
+      <div className="flex flex-wrap gap-2 mb-3">
+        {canPlan && !adding && <AddButton label="Add task" onClick={() => setAdding(true)} />}
+        {canPlan && s.tasks.length > 0 && (
+          <SmallButton onClick={async () => {
+            if (!confirm("Save today's plan as the baseline? Delays are measured against it from now on.")) return;
+            try {
+              await api(`/projects/${projectId}/baseline`, { method: "POST" });
+              setMsg("Baseline saved. Delays are now measured against today's plan.");
+              onChanged();
+            } catch (e) { setMsg((e as Error).message); }
+          }}>Save as baseline</SmallButton>
+        )}
+      </div>
+      {msg && <p className="text-sm text-emerald-700 mb-3">{msg}</p>}
+      {adding && <AddTask projectId={projectId} tasks={s.tasks} onCancel={() => setAdding(false)}
+        onDone={() => { setAdding(false); onChanged(); }} />}
+      {s.tasks.length === 0 && <Card className="p-6 text-sm text-stone-500">No tasks yet.{canPlan ? " Add the first one above." : ""}</Card>}
+      <div className="space-y-2">
+        {s.tasks.map((t) => <TaskRow key={t.id} t={t} canPlan={canPlan} onChanged={onChanged} />)}
+      </div>
+    </div>
+  );
+}
+
 /* ---------------- page ---------------- */
 
 export default function PlanningPage() {
   const { id } = useParams<{ id: string }>();
-  const [tab, setTab] = useState<"gantt" | "ahead" | "materials">("gantt");
+  const me = useMe();
+  const engineer = isEngineer(me);
+  const [tab, setTab] = useState<"tasks" | "gantt" | "ahead" | "materials">("tasks");
   const [sched, setSched] = useState<Schedule | null>(null);
   const [ahead, setAhead] = useState<LookAhead | null>(null);
   const [fc, setFc] = useState<Forecast | null>(null);
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  const load = useCallback(() => {
     api<Schedule>(`/projects/${id}/schedule`).then(setSched).catch((e) => setError((e as Error).message));
     api<LookAhead>(`/projects/${id}/look-ahead?weeks=3`).then(setAhead).catch(() => {});
     api<Forecast>(`/projects/${id}/material-forecast?weeks=6`).then(setFc).catch(() => {});
   }, [id]);
+  useEffect(load, [load]);
 
   if (error) return <p className="text-sm text-red-600">{error}</p>;
   if (!sched) return <p className="text-sm text-stone-400">Loading…</p>;
 
   return (
     <div>
-      <Link href={`/projects/${id}`} className="text-sm text-stone-500 hover:underline">
+      <Link href={engineer ? "/site" : `/projects/${id}`} className="text-sm text-stone-500 hover:underline">
         ← {sched.name}
       </Link>
       <h1 className="text-xl font-bold tracking-tight mt-2">Planning</h1>
@@ -294,7 +484,7 @@ export default function PlanningPage() {
       <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-3">
         <Card className="p-3">
           <Code>Progress</Code>
-          <div className="font-mono tabular-nums font-semibold mt-1">{sched.progressPct}%</div>
+          <div className="font-mono tabular-nums font-semibold mt-1">{Math.round(sched.progressPct)}%</div>
         </Card>
         <Card className="p-3">
           <Code>Finish</Code>
@@ -320,7 +510,7 @@ export default function PlanningPage() {
       </div>
 
       <div className="flex gap-2 my-4 overflow-x-auto">
-        {([["gantt", "Schedule"], ["ahead", "Look-ahead"], ["materials", "Materials"]] as const)
+        {([["tasks", "Tasks"], ["gantt", "Schedule"], ["ahead", "Look-ahead"], ["materials", "Materials"]] as const)
           .map(([k, label]) => (
             <button key={k} onClick={() => setTab(k)}
               className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap ${
@@ -330,6 +520,7 @@ export default function PlanningPage() {
           ))}
       </div>
 
+      {tab === "tasks" && <TaskList projectId={id} s={sched} canPlan={!engineer} onChanged={load} />}
       {tab === "gantt" && <Gantt s={sched} />}
       {tab === "ahead" && (ahead ? <LookAheadBoard d={ahead} /> : <p className="text-sm text-stone-400">Loading…</p>)}
       {tab === "materials" && (fc ? <Materials f={fc} /> : <p className="text-sm text-stone-400">Loading…</p>)}

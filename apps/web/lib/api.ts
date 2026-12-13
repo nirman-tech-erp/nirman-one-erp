@@ -75,15 +75,31 @@ async function send(path: string, init: RequestInit): Promise<Response> {
     ...init,
     credentials: "include",
     headers: {
-      "Content-Type": "application/json",
+      ...(init.body instanceof Blob ? {} : { "Content-Type": "application/json" }),
       ...(init.headers ?? {}),
       ...(t ? { Authorization: `Bearer ${t}` } : {}),
     },
   });
 }
 
+/** Turn server and network errors into wording a site owner understands. */
+function friendlyMessage(status: number, code: string | undefined, message: string | undefined): string {
+  if (status >= 500 || code === "INTERNAL") return "Something went wrong. Please try again.";
+  // form-shape errors are generic; a rule the server explains in words is shown as it is
+  if (code === "VALIDATION" && (!message || message === "Invalid input")) return "Please check the details you entered.";
+  if (code === "FORBIDDEN" && /insufficient role/i.test(message ?? ""))
+    return "You don't have permission to do this.";
+  if (code === "UNAUTHORIZED") return "Your session has ended. Please sign in again.";
+  return (message ?? "Something went wrong. Please try again.").replace(/\s*\(FR-[^)]*\)/g, "");
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  let res = await send(path, init);
+  let res: Response;
+  try {
+    res = await send(path, init);
+  } catch {
+    throw new Error("Can't reach the server. Please check your connection and try again.");
+  }
 
   if (res.status === 401 && !path.startsWith("/auth/")) {
     if (await refreshSession()) {
@@ -95,7 +111,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.message ?? res.statusText) as ApiError;
+    const err = new Error(friendlyMessage(res.status, data.code, data.message)) as ApiError;
     err.code = data.code;
     err.fields = data.fields;
     err.details = data.details;
@@ -112,3 +128,11 @@ export const inrShort = (n: number) => {
   if (Math.abs(n) >= 1e5) return "₹" + (n / 1e5).toFixed(1) + " L";
   return inr(n);
 };
+
+/** Fetch a protected file (a photo) and return a local URL an <img> can show. */
+export async function apiFileUrl(path: string): Promise<string> {
+  let res = await send(path, {});
+  if (res.status === 401 && (await refreshSession())) res = await send(path, {});
+  if (!res.ok) throw new Error("Photo could not be loaded.");
+  return URL.createObjectURL(await res.blob());
+}
